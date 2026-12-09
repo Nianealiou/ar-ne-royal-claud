@@ -1,5 +1,5 @@
 // Service worker Arène Royale : le cœur du jeu se met à jour sur demande (bouton), les gros fichiers restent en cache.
-const BUILD='20261205-2128';
+const BUILD='20261209-0939';
 const CORE_CACHE='ar-core-'+BUILD, ASSET_CACHE='ar-assets-v7';
 const CORE=['./','./index.html','./game.js','./manifest.webmanifest','./icon-192.png','./icon-512.png','./icon-maskable-512.png'];
 const isCore=u=>{const p=new URL(u).pathname;return /\/(index\.html|game\.js|manifest\.webmanifest|icon-[^/]*\.png)?$/.test(p)};
