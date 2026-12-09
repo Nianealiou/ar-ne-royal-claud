@@ -42,7 +42,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%}
 .barfill.sh{background:linear-gradient(90deg,#1f6feb,#58a6ff)}
 #mats{font-size:13px;background:#0007;padding:3px 8px;border-radius:6px}
 #hudRight span{background:#0007;padding:3px 8px;border-radius:6px;margin-top:2px}
-#xh{position:fixed;z-index:3;left:50%;top:50%;width:12px;height:12px;margin:-6px;border:2px solid #fffc;border-radius:50%;pointer-events:none}
+#xh{position:fixed;z-index:3;left:50%;top:50%;width:0;height:0;pointer-events:none;--g:6px;--xc:#fffd}#xh::before{content:"";position:absolute;left:-1.5px;top:-1.5px;width:3px;height:3px;border-radius:50%;background:var(--xc);box-shadow:0 0 2px #000}#xh i{position:absolute;background:var(--xc);box-shadow:0 0 2px #000c}#xh .xt{left:-1px;width:2px;height:7px;bottom:var(--g)}#xh .xb{left:-1px;width:2px;height:7px;top:var(--g)}#xh .xl{top:-1px;height:2px;width:7px;right:var(--g)}#xh .xr{top:-1px;height:2px;width:7px;left:var(--g)}
 #hitmark{position:fixed;z-index:4;left:50%;top:50%;transform:translate(-50%,-50%) scale(.7);font:28px system-ui;color:#fff;text-shadow:0 0 8px #ffb33d;opacity:0;pointer-events:none}
 #stamina,#jetfuel{position:fixed;z-index:4;left:50%;height:4px;background:#fff3;border-radius:4px;overflow:hidden;pointer-events:none;transform:translateX(-50%)}
 #stamina{bottom:10px;width:100px}#jetfuel{bottom:18px;width:100px}
@@ -72,7 +72,7 @@ small{color:var(--mu);font:12px system-ui;text-align:center;line-height:1.4}
 body.menu-open .b,body.menu-open #joy,body.menu-open #hud,body.menu-open #xh,body.menu-open #stamina,body.menu-open #jetfuel,body.menu-open #hitmark,body.menu-open #buildbar,body.menu-open #sandfx{visibility:hidden;pointer-events:none}
 :root{--ff:"Arial Black",Impact,"sans-serif-condensed","Roboto Condensed",sans-serif;--vi:#150b3a;--vi2:#2b1a6b;--cy:#36e2ff;--mg:#ff3fa4;--ye:#ffd23f;--bs:1;--bo:1}
 .b{background:#150b3a99;border-color:#ffffff88;font:900 italic 12px var(--ff);transform:scale(var(--bs));opacity:var(--bo)}
-#fire{background:radial-gradient(#ff3fa4dd,#b0155acc);font-size:17px}#aim{background:#2b1a6bcc}#soundbtn{display:none}#pause{top:128px}#camtoggle{right:12px;top:176px;width:40px;height:36px;border-radius:10px;font-size:11px;background:#18222acc}#pwa-bar{position:absolute;left:14px;bottom:14px;display:flex;gap:8px;z-index:20}.paused #pwa-bar{display:none}#instbtn,#updbtn{padding:8px 14px;border-radius:8px;font:900 italic 12px var(--ff);box-shadow:0 4px 14px #0008;clip-path:polygon(5% 0,100% 0,95% 100%,0 100%)}#instbtn{background:var(--cy);color:#10143a}#updbtn{background:#2b1a6bee;color:#fff;border:1px solid #ffffff44}#updbtn.has-upd{background:var(--ye);color:#1a0b4a;animation:arpulse 1.4s infinite}@keyframes arpulse{0%,100%{opacity:1}50%{opacity:.72}}
+#fire{background:radial-gradient(#ff3fa4dd,#b0155acc);font-size:17px}#aim{background:#2b1a6bcc}#soundbtn{display:none}#pause{top:128px}#camtoggle{right:12px;top:176px;width:40px;height:36px;border-radius:10px;font-size:11px;background:#18222acc}#pwa-bar{position:absolute;left:14px;bottom:14px;display:flex;gap:8px;z-index:25}.paused #pwa-bar{display:none}#instbtn,#updbtn{padding:8px 14px;border-radius:8px;font:900 italic 12px var(--ff);box-shadow:0 4px 14px #0008;clip-path:polygon(5% 0,100% 0,95% 100%,0 100%)}#instbtn{background:var(--cy);color:#10143a}#updbtn{background:#2b1a6bee;color:#fff;border:1px solid #ffffff44}#updbtn.has-upd{background:var(--ye);color:#1a0b4a;animation:arpulse 1.4s infinite}@keyframes arpulse{0%,100%{opacity:1}50%{opacity:.72}}
 #menu{background:none}#menu::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at 50% 60%,#0000 35%,#150b3acc 100%);pointer-events:none}#msg{display:none}
 .scr{position:absolute;inset:0;display:none;font-family:var(--ff);font-style:italic}.scr.show{display:block}
 button{font-family:var(--ff);font-style:italic;font-weight:900;color:#fff;border:0;cursor:pointer}
@@ -129,7 +129,7 @@ body.menu-open #hudTop{visibility:hidden}
 <div id="hud"><div id="mats"></div><div id="slots"></div><span id="am"></span><span id="en" hidden></span>
  <div id="bars"><div class="bw"><div id="shbar" class="barfill sh"></div><span id="sh">50</span></div><div class="bw"><div id="hpbar" class="barfill hp"></div><span id="hp">100</span></div></div></div>
 <div id="rot">↻ Tourne ton téléphone<br>en mode paysage</div><div id="err"></div>
-<div id="xh"></div><div id="hitmark">✕</div>
+<div id="xh"><i class="xt"></i><i class="xb"></i><i class="xl"></i><i class="xr"></i></div><div id="hitmark">✕</div>
 <div id="stamina"><i id="staminabar"></i></div>
 <div id="jetfuel"><i id="jetfuelbar"></i></div>
 <div id="dmg"></div><div id="ind"><i></i></div><div id="ts"></div>
@@ -148,9 +148,10 @@ body.menu-open #hudTop{visibility:hidden}
 <div class="b" id="cro">Accroupi</div>
 <div class="b" id="prn">Couché</div>
 <div id="menu"><p id="msg"></p>
+<div id="pwa-bar"><button id="instbtn">⬇ Installer</button><button id="updbtn">⟳ Mettre à jour</button></div>
 <div id="hdr"><div class="tabs"><button class="tab on" id="t-play">JOUER</button><button class="tab" id="t-cust">PERSONNALISER</button><button class="tab" id="t-set">PARAMÈTRES</button></div>
  <div id="prof"><div id="pav"></div><div><b id="pn1"></b><span id="lv"></span><div class="xb"><i id="xpb"></i></div></div></div></div>
-<div id="sc-play" class="scr show"><div id="grp"></div><div id="mc"><div id="mth"></div><div><small>MODE</small><b id="mcn"></b><span id="mct"></span></div></div><div id="pwa-bar"><button id="instbtn">⬇ Installer</button><button id="updbtn">⟳ Mettre à jour</button></div><button id="go">JOUER</button><button id="qt">QUITTER</button></div>
+<div id="sc-play" class="scr show"><div id="grp"></div><div id="mc"><div id="mth"></div><div><small>MODE</small><b id="mcn"></b><span id="mct"></span></div></div><button id="go">JOUER</button><button id="qt">QUITTER</button></div>
 <div id="sc-cust" class="scr"><div class="vt" id="ctabs"><button data-p="tenue" class="on">Tenue</button><button data-p="casque">Casque</button><button data-p="arme">Arme</button><button data-p="vue">Caméra</button></div>
  <div class="pane"><div class="cp show" id="cp-tenue"><small>Modèle du personnage</small><div class="row" id="charModels"></div><small>Couleur de la tenue</small><div class="row" id="cs"></div></div><div class="cp" id="cp-casque"><small>Casque</small><div class="row" id="hs"></div></div>
  <div class="cp" id="cp-arme"><small>Catégorie</small><div class="row" id="wc"></div><small>Arme de départ</small><div class="row" id="wv"></div></div><div class="cp" id="cp-vue"><small>Vue en partie</small><div class="row" id="vw"></div></div></div><div id="cdrag"></div></div>
@@ -161,8 +162,8 @@ body.menu-open #hudTop{visibility:hidden}
 <div id="modes" class="scr"><button id="mback">‹ Retour</button><h2>MODES DE JEU</h2><div id="cards"></div>
  <div id="mbot"><div><small style="color:#36e2ff;font:900 italic 12px sans-serif">Terrain</small><div class="row" id="maps"></div></div><div class="row" id="cusr" style="display:none"><div class="row" id="ns"></div><div class="row" id="md"></div><div class="row" id="rp"></div></div></div></div>
 <div id="res" class="scr"><div class="rb"><h2 id="rt"></h2><div id="rp2"></div><div id="rs"></div><div class="xb big"><i id="rx"></i></div><p id="rl"></p><div class="rbtn"><button id="rr">REJOUER</button><button id="rq">LOBBY</button></div></div></div>
-<div id="splash" class="scr show"><div class="logo"><i>ARÈNE</i><b>ROYALE</b></div><div id="ld"><i id="ldb"></i></div><p id="ldt">Préparation du lobby…</p><p id="tap">TOUCHE POUR JOUER</p><small id="ver">v7.4 · hors ligne</small></div>
+<div id="splash" class="scr show"><div class="logo"><i>ARÈNE</i><b>ROYALE</b></div><div id="ld"><i id="ldb"></i></div><p id="ldt">Préparation du lobby…</p><p id="tap">TOUCHE POUR JOUER</p><small id="ver">v7.5 · hors ligne</small></div>
 </div>
-<script src="game.js?v=8"></script>
+<script src="game.js?v=9"></script>
 </body>
 </html>
