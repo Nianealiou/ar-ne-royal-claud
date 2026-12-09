@@ -1,5 +1,5 @@
 // Service worker Arène Royale : Network-First pour le cœur du jeu (mises à jour immédiates), cache pour les gros assets.
-const BUILD='20261209-1615';
+const BUILD='20261209-1645';
 const CORE_CACHE='ar-core-'+BUILD, ASSET_CACHE='ar-assets-v7';
 const CORE=['./','./index.html','./game.js','./manifest.webmanifest','./icon-192.png','./icon-512.png','./icon-maskable-512.png'];
 const isCore=u=>{const p=new URL(u).pathname;return /\/(index\.html|game\.js|manifest\.webmanifest|icon-[^/]*\.png)?$/.test(p)};
