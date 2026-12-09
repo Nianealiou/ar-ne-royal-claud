@@ -27,7 +27,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%}
 #interact{left:28px;bottom:225px;width:58px;height:50px;border-radius:12px}
 #jetbtn{left:28px;bottom:290px;width:58px;height:50px;border-radius:12px;background:#1a6a9acc;font-size:11px}
 #buildbtn{left:100px;bottom:225px;width:58px;height:50px;border-radius:12px;background:#8B6914aa;font-size:11px}
-#jmp,#cro,#prn{left:150px;width:50px;height:50px;font-size:11px}#jmp{bottom:36px}#cro{bottom:96px}#prn{bottom:156px}
+#jmp,#stanceBtn{right:100px;width:56px;height:56px;font-size:10px}#jmp{bottom:218px}#stanceBtn{bottom:286px}
 #pause{right:12px;top:88px;width:40px;height:40px;border-radius:10px;font-size:16px;background:#18222acc}
 #joy{position:fixed;left:28px;bottom:36px;width:100px;height:100px;border:2px dashed #fff4;border-radius:50%;z-index:1}
 #hud{position:fixed;z-index:4;left:0;right:0;bottom:max(100px,env(safe-area-inset-bottom));top:auto;padding:8px 12px;display:flex;justify-content:space-between;align-items:flex-end;font-size:14px;text-shadow:0 1px 3px #000;pointer-events:none}
@@ -143,9 +143,8 @@ body.menu-open #hudTop{visibility:hidden}
 <div class="b" id="interact">E</div>
 <div class="b" id="jetbtn">JET</div>
 
-<div class="b" id="jmp">Saut</div>
-<div class="b" id="cro">Accroupi</div>
-<div class="b" id="prn">Couché</div>
+<div class="b" id="jmp">SAUT</div>
+<div class="b" id="stanceBtn">ACCROUPI</div>
 <div id="menu"><p id="msg"></p>
 <div id="hdr"><div class="tabs"><button class="tab on" id="t-play">JOUER</button><button class="tab" id="t-cust">PERSONNALISER</button><button class="tab" id="t-set">PARAMÈTRES</button></div>
  <div id="prof"><div id="pav"></div><div><b id="pn1"></b><span id="lv"></span><div class="xb"><i id="xpb"></i></div></div></div></div>

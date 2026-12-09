@@ -1,0 +1,26 @@
+ARENE ROYALE v7.3 — CORRECTIONS
+Date: 2026-12-09
+
+Modifications:
+- Stabilisation du haut du corps : restauration de la pose de base de la colonne vertébrale avant chaque nouvelle correction d'orientation, afin d'éviter les rotations cumulatives.
+- Stabilisation de la pose des doigts : chaque phalange est recalculée depuis sa rotation locale de référence et la rotation actuelle de son parent, ce qui évite la dérive tout en suivant les mouvements du bras.
+- Commandes tactiles : remplacement des trois boutons Saut / Accroupi / Couché par deux boutons à droite :
+  * SAUT
+  * ACCROUPI -> COUCHÉ -> DEBOUT (bouton dynamique)
+- Double appui rapide sur SAUT : active une poussée de jetpack temporaire si du carburant est disponible.
+- Personnalisation : ajout d'un sélecteur de couleur libre et indépendant pour le haut, le pantalon, les chaussures, les cheveux, le casque/chapeau et la peau.
+- Mise à jour du numéro de build du service worker pour que les installations existantes détectent cette version.
+
+Éléments déjà présents et conservés :
+- Bouton d'installation PWA.
+- Détection d'une nouvelle version et bouton de mise à jour.
+- Personnalisation par palettes de couleurs.
+- Bouton JET manuel.
+
+Vérifications effectuées :
+- game.js passe la vérification de syntaxe JavaScript avec Node.js.
+- Les anciens identifiants de boutons tactiles Accroupi/Couché ont été retirés des gestionnaires.
+- Le cache du service worker et version.json utilisent le même identifiant de build.
+
+Limite de validation :
+- Le jeu n'a pas pu être lancé dans un navigateur de test dans cet environnement. Les comportements physiques, l'animation du haut du corps et le jetpack doivent donc être testés sur l'appareil après déploiement.
