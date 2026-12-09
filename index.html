@@ -18,7 +18,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%}
 #flashfx{position:fixed;inset:0;z-index:3;pointer-events:none;opacity:0;background:radial-gradient(circle,#fff8 0%,#ffb34a44 40%,transparent 70%)}
 #sandfx{position:fixed;inset:0;z-index:3;pointer-events:none;opacity:0;background:radial-gradient(ellipse,#c4a35a55 0%,transparent 70%);transition:opacity .4s}
 .b{position:fixed;z-index:4;border:2px solid #fff6;border-radius:50%;background:#0007;color:#fff;font:700 12px system-ui;display:flex;align-items:center;justify-content:center;text-align:center}
-#fire{right:max(20px,env(safe-area-inset-right));bottom:max(28px,env(safe-area-inset-bottom));width:90px;height:90px;background:#d9362f99;font-size:16px}
+#fire{right:max(20px,env(safe-area-inset-right));bottom:max(28px,env(safe-area-inset-bottom));width:90px;height:90px;background:#d9362f99;font-size:16px}#fireL{left:100px;bottom:155px;width:62px;height:62px;background:#d9362f99;font-size:13px}
 #gren{right:120px;bottom:max(36px,env(safe-area-inset-bottom));width:56px;height:56px}
 #swap{right:max(24px,env(safe-area-inset-right));bottom:140px;width:56px;height:56px}
 #rel{right:max(24px,env(safe-area-inset-right));bottom:210px;width:56px;height:56px}
@@ -134,6 +134,7 @@ body.menu-open #hudTop{visibility:hidden}
 <div id="jetfuel"><i id="jetfuelbar"></i></div>
 <div id="dmg"></div><div id="ind"><i></i></div><div id="ts"></div>
 <div class="b" id="fire">TIR</div>
+<div class="b" id="fireL">TIR</div>
 <div class="b" id="gren">💣</div>
 <div class="b" id="swap">Arme</div>
 <div class="b" id="rel">Rech.</div>
@@ -162,8 +163,8 @@ body.menu-open #hudTop{visibility:hidden}
 <div id="modes" class="scr"><button id="mback">‹ Retour</button><h2>MODES DE JEU</h2><div id="cards"></div>
  <div id="mbot"><div><small style="color:#36e2ff;font:900 italic 12px sans-serif">Terrain</small><div class="row" id="maps"></div></div><div class="row" id="cusr" style="display:none"><div class="row" id="ns"></div><div class="row" id="md"></div><div class="row" id="rp"></div></div></div></div>
 <div id="res" class="scr"><div class="rb"><h2 id="rt"></h2><div id="rp2"></div><div id="rs"></div><div class="xb big"><i id="rx"></i></div><p id="rl"></p><div class="rbtn"><button id="rr">REJOUER</button><button id="rq">LOBBY</button></div></div></div>
-<div id="splash" class="scr show"><div class="logo"><i>ARÈNE</i><b>ROYALE</b></div><div id="ld"><i id="ldb"></i></div><p id="ldt">Préparation du lobby…</p><p id="tap">TOUCHE POUR JOUER</p><small id="ver">v7.5 · hors ligne</small></div>
+<div id="splash" class="scr show"><div class="logo"><i>ARÈNE</i><b>ROYALE</b></div><div id="ld"><i id="ldb"></i></div><p id="ldt">Préparation du lobby…</p><p id="tap">TOUCHE POUR JOUER</p><small id="ver">v7.6 · hors ligne</small></div>
 </div>
-<script src="game.js?v=9"></script>
+<script src="game.js?v=10"></script>
 </body>
 </html>
