@@ -27,7 +27,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%}
 #interact{left:28px;bottom:225px;width:58px;height:50px;border-radius:12px}
 #jetbtn{left:28px;bottom:290px;width:58px;height:50px;border-radius:12px;background:#1a6a9acc;font-size:11px}
 #buildbtn{left:100px;bottom:225px;width:58px;height:50px;border-radius:12px;background:#8B6914aa;font-size:11px}
-#jmp,#stanceBtn{right:100px;width:56px;height:56px;font-size:10px}#jmp{bottom:218px}#stanceBtn{bottom:286px}
+#jmp,#cro{right:190px;left:auto;width:58px;height:58px;font-size:12px}#jmp{bottom:104px}#cro{bottom:36px}#prn{display:none!important}
 #pause{right:12px;top:88px;width:40px;height:40px;border-radius:10px;font-size:16px;background:#18222acc}
 #joy{position:fixed;left:28px;bottom:36px;width:100px;height:100px;border:2px dashed #fff4;border-radius:50%;z-index:1}
 #hud{position:fixed;z-index:4;left:0;right:0;bottom:max(100px,env(safe-area-inset-bottom));top:auto;padding:8px 12px;display:flex;justify-content:space-between;align-items:flex-end;font-size:14px;text-shadow:0 1px 3px #000;pointer-events:none}
@@ -72,7 +72,7 @@ small{color:var(--mu);font:12px system-ui;text-align:center;line-height:1.4}
 body.menu-open .b,body.menu-open #joy,body.menu-open #hud,body.menu-open #xh,body.menu-open #stamina,body.menu-open #jetfuel,body.menu-open #hitmark,body.menu-open #buildbar,body.menu-open #sandfx{visibility:hidden;pointer-events:none}
 :root{--ff:"Arial Black",Impact,"sans-serif-condensed","Roboto Condensed",sans-serif;--vi:#150b3a;--vi2:#2b1a6b;--cy:#36e2ff;--mg:#ff3fa4;--ye:#ffd23f;--bs:1;--bo:1}
 .b{background:#150b3a99;border-color:#ffffff88;font:900 italic 12px var(--ff);transform:scale(var(--bs));opacity:var(--bo)}
-#fire{background:radial-gradient(#ff3fa4dd,#b0155acc);font-size:17px}#aim{background:#2b1a6bcc}#soundbtn{display:none}#pause{top:128px}
+#fire{background:radial-gradient(#ff3fa4dd,#b0155acc);font-size:17px}#aim{background:#2b1a6bcc}#soundbtn{display:none}#pause{top:128px}#camtoggle{right:12px;top:176px;width:40px;height:36px;border-radius:10px;font-size:11px;background:#18222acc}#pwa-bar{position:absolute;left:14px;bottom:14px;display:flex;gap:8px;z-index:20}.paused #pwa-bar{display:none}#instbtn,#updbtn{padding:8px 14px;border-radius:8px;font:900 italic 12px var(--ff);box-shadow:0 4px 14px #0008;clip-path:polygon(5% 0,100% 0,95% 100%,0 100%)}#instbtn{background:var(--cy);color:#10143a}#updbtn{background:#2b1a6bee;color:#fff;border:1px solid #ffffff44}#updbtn.has-upd{background:var(--ye);color:#1a0b4a;animation:arpulse 1.4s infinite}@keyframes arpulse{0%,100%{opacity:1}50%{opacity:.72}}
 #menu{background:none}#menu::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at 50% 60%,#0000 35%,#150b3acc 100%);pointer-events:none}#msg{display:none}
 .scr{position:absolute;inset:0;display:none;font-family:var(--ff);font-style:italic}.scr.show{display:block}
 button{font-family:var(--ff);font-style:italic;font-weight:900;color:#fff;border:0;cursor:pointer}
@@ -140,15 +140,17 @@ body.menu-open #hudTop{visibility:hidden}
 <div class="b" id="sprint">SPRINT</div>
 <div class="b" id="aim">VISER</div>
 <div class="b" id="pause">Ⅱ</div>
+<div class="b" id="camtoggle">FPS</div>
 <div class="b" id="interact">E</div>
 <div class="b" id="jetbtn">JET</div>
 
-<div class="b" id="jmp">SAUT</div>
-<div class="b" id="stanceBtn">ACCROUPI</div>
+<div class="b" id="jmp">Saut</div>
+<div class="b" id="cro">Accroupi</div>
+<div class="b" id="prn">Couché</div>
 <div id="menu"><p id="msg"></p>
 <div id="hdr"><div class="tabs"><button class="tab on" id="t-play">JOUER</button><button class="tab" id="t-cust">PERSONNALISER</button><button class="tab" id="t-set">PARAMÈTRES</button></div>
  <div id="prof"><div id="pav"></div><div><b id="pn1"></b><span id="lv"></span><div class="xb"><i id="xpb"></i></div></div></div></div>
-<div id="sc-play" class="scr show"><div id="grp"></div><div id="mc"><div id="mth"></div><div><small>MODE</small><b id="mcn"></b><span id="mct"></span></div></div><button id="go">JOUER</button><button id="qt">QUITTER</button></div>
+<div id="sc-play" class="scr show"><div id="grp"></div><div id="mc"><div id="mth"></div><div><small>MODE</small><b id="mcn"></b><span id="mct"></span></div></div><div id="pwa-bar"><button id="instbtn">⬇ Installer</button><button id="updbtn">⟳ Mettre à jour</button></div><button id="go">JOUER</button><button id="qt">QUITTER</button></div>
 <div id="sc-cust" class="scr"><div class="vt" id="ctabs"><button data-p="tenue" class="on">Tenue</button><button data-p="casque">Casque</button><button data-p="arme">Arme</button><button data-p="vue">Caméra</button></div>
  <div class="pane"><div class="cp show" id="cp-tenue"><small>Modèle du personnage</small><div class="row" id="charModels"></div><small>Couleur de la tenue</small><div class="row" id="cs"></div></div><div class="cp" id="cp-casque"><small>Casque</small><div class="row" id="hs"></div></div>
  <div class="cp" id="cp-arme"><small>Catégorie</small><div class="row" id="wc"></div><small>Arme de départ</small><div class="row" id="wv"></div></div><div class="cp" id="cp-vue"><small>Vue en partie</small><div class="row" id="vw"></div></div></div><div id="cdrag"></div></div>
@@ -159,8 +161,8 @@ body.menu-open #hudTop{visibility:hidden}
 <div id="modes" class="scr"><button id="mback">‹ Retour</button><h2>MODES DE JEU</h2><div id="cards"></div>
  <div id="mbot"><div><small style="color:#36e2ff;font:900 italic 12px sans-serif">Terrain</small><div class="row" id="maps"></div></div><div class="row" id="cusr" style="display:none"><div class="row" id="ns"></div><div class="row" id="md"></div><div class="row" id="rp"></div></div></div></div>
 <div id="res" class="scr"><div class="rb"><h2 id="rt"></h2><div id="rp2"></div><div id="rs"></div><div class="xb big"><i id="rx"></i></div><p id="rl"></p><div class="rbtn"><button id="rr">REJOUER</button><button id="rq">LOBBY</button></div></div></div>
-<div id="splash" class="scr show"><div class="logo"><i>ARÈNE</i><b>ROYALE</b></div><div id="ld"><i id="ldb"></i></div><p id="ldt">Préparation du lobby…</p><p id="tap">TOUCHE POUR JOUER</p><small id="ver">v7 · hors ligne</small></div>
+<div id="splash" class="scr show"><div class="logo"><i>ARÈNE</i><b>ROYALE</b></div><div id="ld"><i id="ldb"></i></div><p id="ldt">Préparation du lobby…</p><p id="tap">TOUCHE POUR JOUER</p><small id="ver">v7.4 · hors ligne</small></div>
 </div>
-<script src="game.js?v=7"></script>
+<script src="game.js?v=8"></script>
 </body>
 </html>
