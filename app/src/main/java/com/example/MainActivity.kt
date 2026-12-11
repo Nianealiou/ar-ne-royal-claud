@@ -54,6 +54,8 @@ class MainActivity : ComponentActivity() {
                             progress = ui.splashProgress,
                             statusText = ui.splashStatus,
                             ready = ui.splashReady,
+                            updateInfo = ui.updateInfo,
+                            onUpdateClick = { viewModel.downloadAndInstallUpdate(this@MainActivity) },
                             onTapPlay = viewModel::dismissSplash
                         )
                         AppScreen.LOBBY -> LobbyScreen(
@@ -62,13 +64,18 @@ class MainActivity : ComponentActivity() {
                             matchCfg = ui.matchCfg,
                             isPaused = ui.isPaused,
                             leaderboard = ui.hud.leaderboard,
+                            updateInfo = ui.updateInfo,
+                            showTutorialDialog = ui.showTutorialDialog,
                             onSelectTab = viewModel::navigateTo,
                             onRenameProfile = viewModel::renameProfile,
                             onSelectMap = { id -> viewModel.updateMatchConfig { it.copy(mapIndex = id) } },
                             onOpenModes = { viewModel.navigateTo(AppScreen.MODES) },
                             onPlayOrResume = viewModel::onPlayOrResumeClicked,
                             onQuitMatch = viewModel::returnToLobbyFromMatch,
-                            onOrbitCharacter = { d -> viewModel.simulation.lobbyOrbitYaw += d }
+                            onOrbitCharacter = { d -> viewModel.simulation.lobbyOrbitYaw += d },
+                            onUpdateClick = { viewModel.downloadAndInstallUpdate(this@MainActivity) },
+                            onConfirmTutorial = viewModel::confirmTutorialAndPlay,
+                            onDismissTutorial = viewModel::dismissTutorial
                         )
                         AppScreen.CUSTOMIZER -> CustomizerScreen(
                             profile = ui.profile,

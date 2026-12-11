@@ -113,7 +113,9 @@ data class PoseInput(
     val holdType: String = "rifle", // pistol, smg, rifle, long, heavy, launcher, melee
     val isDualPistol: Boolean = false,
     val dodgeTilt: Float = 0f,
-    val timeSec: Float = 0f
+    val timeSec: Float = 0f,
+    val deadTimeSec: Float = 0f,
+    val meleeSwing: Float = 0f
 )
 
 class ActorPose(
@@ -218,6 +220,7 @@ class ActorPose(
             lerpF(leanPitch, targetLean, min(1f, dt * 8f))
         }
 
+        val isMeleeSwinging = input.holdType == "melee" && input.meleeSwing > 0.01f
         val (lowClipName, upClipName) = when (input.mode) {
             "dead" -> "death" to "death"
             "plane" -> (if (input.speed > 0.2f) "walk" else "idle") to (if (input.holdType == "melee") "knifeIdle" else "pistolIdle")
@@ -231,16 +234,18 @@ class ActorPose(
                     !input.ground -> "jumpLoop"
                     input.stance == 1 -> if (input.speed > 0.3f) "crouchWalk" else "crouchIdle"
                     input.stance == 2 -> "crouchIdle"
-                    input.speed > 5.2f || input.sprint -> "sprint"
+                    input.sprint && input.speed > 2.5f -> "sprint"
+                    input.speed > 5.8f -> "sprint"
                     input.speed > 2.2f -> "jog"
                     input.speed > 0.2f -> "walk"
                     else -> "idle"
                 }
                 val up = when {
                     input.reloadFrac >= 0f -> "pistolReload"
+                    isMeleeSwinging -> "knifeAttack"
                     input.holdType == "melee" -> "knifeIdle"
                     input.ads || input.recoil > 0.05f -> "pistolAim"
-                    input.speed > 5.2f && input.sprint -> "sprint"
+                    input.sprint && input.speed > 2.5f -> "sprint"
                     input.holdType == "rifle" || input.holdType == "long" || input.holdType == "heavy" || input.holdType == "launcher" -> "pistolAim"
                     else -> "pistolIdle"
                 }
@@ -251,7 +256,7 @@ class ActorPose(
         val lowClip = animLib.getClip(isFemale, lowClipName)
         val upClip = animLib.getClip(isFemale, upClipName)
         val canAimPitchBlend = input.mode != "dead" && input.mode != "lobby" && input.mode != "drop" &&
-            (upClipName == "pistolAim" || upClipName == "pistolIdle" || upClipName == "railIdle" || upClipName == "pistolReload")
+            (upClipName == "pistolAim" || upClipName == "pistolIdle" || upClipName == "railIdle" || upClipName == "pistolReload" || upClipName == "knifeIdle" || upClipName == "knifeAttack")
         val pitchDelta = (input.pitch + input.recoil * 0.14f).coerceIn(-1.2f, 1.2f)
         val pitchClip = if (canAimPitchBlend && abs(pitchDelta) > 0.02f) {
             animLib.getClip(isFemale, if (pitchDelta > 0f) "pistolAimUp" else "pistolAimDown")
@@ -271,7 +276,11 @@ class ActorPose(
             val isUpper = upperBones.contains(n.name) || isFingerBone(n.name)
             val clip = if (isUpper) upClip else lowClip
             if (clip != null) {
-                val sampleT = if (input.mode == "dead") min(animTime, clip.dur) else animTime
+                val sampleT = when {
+                    input.mode == "dead" -> min(input.deadTimeSec.coerceAtLeast(0f), clip.dur * 0.995f)
+                    isUpper && isMeleeSwinging -> ((1f - input.meleeSwing).coerceIn(0f, 1f)) * clip.dur * 0.96f
+                    else -> animTime
+                }
                 if (clip.sampleQuat(n.name, sampleT, tmpQ)) {
                     nodeLocalR[i].copy(tmpQ)
                     if (isUpper && pitchClip != null && pitchBlend > 0.01f && pitchClip.sampleQuat(n.name, sampleT, tmpQ2)) {

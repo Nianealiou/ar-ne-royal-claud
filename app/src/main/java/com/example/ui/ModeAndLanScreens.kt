@@ -246,6 +246,21 @@ fun ModesScreen(
                 }
             }
 
+            val activeMap = GameCatalog.MAPS.getOrElse(matchCfg.mapIndex) { GameCatalog.MAPS[0] }
+            RuleRow("Apparition Cargo") {
+                if (!activeMap.allowCargo || matchCfg.isRespawn) {
+                    val reason = if (!activeMap.allowCargo) activeMap.name else "mode réapparition"
+                    SlantedOptionButton("Désactivée ($reason)", false, "rule_cargo_locked") { }
+                } else {
+                    SlantedOptionButton("Activée", matchCfg.cargoSpawnEnabled, "rule_cargo_on") {
+                        onUpdateMatchCfg { it.copy(cargoSpawnEnabled = true) }
+                    }
+                    SlantedOptionButton("Désactivée", !matchCfg.cargoSpawnEnabled, "rule_cargo_off") {
+                        onUpdateMatchCfg { it.copy(cargoSpawnEnabled = false) }
+                    }
+                }
+            }
+
             RuleRow("Temps") {
                 listOf(0 to "Illimité", 120 to "2 min", 180 to "3 min", 300 to "5 min", 600 to "10 min").forEach { (sec, lbl) ->
                     SlantedOptionButton(lbl, matchCfg.timeLimitSec == sec, "rule_time_$sec") {

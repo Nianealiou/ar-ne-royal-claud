@@ -118,34 +118,61 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Compiler l'APK Android
+      - name: Compiler les deux APK Android (14+ et Compat <14)
         shell: bash
         run: |
           sed -i 's/\r$//' ./gradlew
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk AreneRoyale.apk
+          APKSIGNER="$(ls -1 "${ANDROID_HOME}/build-tools"/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
 
-      - name: Sauvegarder l'APK en artefact Actions
+          # 1) APK Android 14+ (API 34-36, signature v2+v3)
+          ./gradlew :app:assembleDebug -PoverrideTargetSdk=36 -PoverrideMinSdk=24 --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk AreneRoyale-Android14-plus.apk
+          if [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" sign \
+              --ks debug.keystore --ks-pass pass:android \
+              --ks-key-alias androiddebugkey --key-pass pass:android \
+              --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+              AreneRoyale-Android14-plus.apk
+          fi
+
+          # 2) APK Compatibilité Android 7.0 à 13 / Android Go (minSdk 24, targetSdk 33, signature v1+v2)
+          ./gradlew :app:assembleDebug -PoverrideTargetSdk=33 -PoverrideMinSdk=24 --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk AreneRoyale-Android7-a-13-Compat.apk
+          if [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" sign \
+              --ks debug.keystore --ks-pass pass:android \
+              --ks-key-alias androiddebugkey --key-pass pass:android \
+              --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled false \
+              AreneRoyale-Android7-a-13-Compat.apk
+          fi
+
+          # Alias principal pour rétrocompatibilité des liens
+          cp AreneRoyale-Android14-plus.apk AreneRoyale.apk
+
+      - name: Sauvegarder les APK en artefact Actions
         uses: actions/upload-artifact@v4
         with:
-          name: AreneRoyale-apk
-          path: AreneRoyale.apk
+          name: AreneRoyale-apks
+          path: |
+            AreneRoyale-Android14-plus.apk
+            AreneRoyale-Android7-a-13-Compat.apk
+            AreneRoyale.apk
           if-no-files-found: error
 
-      - name: Publier l'APK sur GitHub Releases
+      - name: Publier les APK sur GitHub Releases
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          NOTES="Build APK depuis ${GITHUB_REF_NAME} (${GITHUB_SHA}). Téléchargez AreneRoyale.apk et ouvrez-le sur Android pour l'installer."
+          NOTES="Build APK v8.3 depuis ${GITHUB_REF_NAME} (${GITHUB_SHA}).\n• Android 14+ : AreneRoyale-Android14-plus.apk\n• Android 7 à 13 / Android Go (Tecno, itel) : AreneRoyale-Android7-a-13-Compat.apk"
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest AreneRoyale.apk --clobber
-            gh release edit latest --latest --notes "$NOTES"
+            gh release upload latest AreneRoyale-Android14-plus.apk AreneRoyale-Android7-a-13-Compat.apk AreneRoyale.apk --clobber
+            gh release edit latest --latest --notes "$(echo -e "$NOTES")"
           else
-            gh release create latest AreneRoyale.apk \
+            gh release create latest AreneRoyale-Android14-plus.apk AreneRoyale-Android7-a-13-Compat.apk AreneRoyale.apk \
               --latest \
               --target "$GITHUB_SHA" \
-              --title "Arène Royale — Dernier APK" \
-              --notes "$NOTES"
+              --title "Arène Royale — Dernier APK (v8.3)" \
+              --notes "$(echo -e "$NOTES")"
           fi

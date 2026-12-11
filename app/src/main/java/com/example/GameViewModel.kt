@@ -1,6 +1,10 @@
 package com.example
 
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
@@ -15,6 +19,9 @@ import com.example.lan.LanUiState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 data class MainUiState(
     val screen: AppScreen = AppScreen.SPLASH,
@@ -34,7 +41,9 @@ data class MainUiState(
     val selectedCustTab: Int = 0, // 0=Tenue, 1=Arme, 2=Caméra
     val selectedSetTab: Int = 0,  // 0=Graphismes, 1=Audio, 2=Commandes
     val selectedWeaponCat: String = "Fusil",
-    val showCreditsDialog: Boolean = false
+    val showCreditsDialog: Boolean = false,
+    val showTutorialDialog: Boolean = false,
+    val updateInfo: AppUpdateInfo = AppUpdateInfo()
 )
 
 class GameViewModel(app: Application) : AndroidViewModel(app) {
@@ -108,6 +117,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         runSplashPreload()
+        checkForUpdates()
         startSimulationTicker()
     }
 
@@ -275,8 +285,183 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             togglePause()
             return
         }
+        if (!st.settings.hideTutorial) {
+            _uiState.update { it.copy(showTutorialDialog = true) }
+            return
+        }
         simulation.isLanMatch = false
         launchMatchWithCfg(st.matchCfg)
+    }
+
+    fun confirmTutorialAndPlay(dontShowAgain: Boolean) {
+        if (dontShowAgain) {
+            updateSettings { it.copy(hideTutorial = true) }
+        }
+        _uiState.update { it.copy(showTutorialDialog = false) }
+        simulation.isLanMatch = false
+        launchMatchWithCfg(_uiState.value.matchCfg)
+    }
+
+    fun dismissTutorial() {
+        _uiState.update { it.copy(showTutorialDialog = false) }
+    }
+
+    private fun checkForUpdates() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                val url = URL("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "AreneRoyale/${BuildConfig.VERSION_NAME}")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val tag = json.optString("tag_name", "").trim().trimStart('v', 'V')
+                    if (tag.isBlank() || !isNewerVersion(tag, BuildConfig.VERSION_NAME)) {
+                        return@runCatching AppUpdateInfo(checked = true, available = false)
+                    }
+                    val assets = json.optJSONArray("assets")
+                    var matchedUrl = ""
+                    var matchedName = ""
+                    var fallbackUrl = ""
+                    var fallbackName = ""
+                    val preferAndroid14 = Build.VERSION.SDK_INT >= 34
+                    if (assets != null) {
+                        for (i in 0 until assets.length()) {
+                            val obj = assets.optJSONObject(i) ?: continue
+                            val name = obj.optString("name", "")
+                            val dl = obj.optString("browser_download_url", "")
+                            if (!name.endsWith(".apk", ignoreCase = true) || dl.isBlank()) continue
+                            if (fallbackUrl.isBlank()) {
+                                fallbackUrl = dl
+                                fallbackName = name
+                            }
+                            val isCompat = name.contains("Compat", ignoreCase = true)
+                            val isModern = name.contains("Android14", ignoreCase = true)
+                            if ((preferAndroid14 && isModern) || (!preferAndroid14 && isCompat)) {
+                                matchedUrl = dl
+                                matchedName = name
+                                break
+                            }
+                        }
+                    }
+                    val finalUrl = matchedUrl.ifBlank { fallbackUrl }
+                    val finalName = matchedName.ifBlank { fallbackName }
+                    AppUpdateInfo(
+                        checked = true,
+                        available = finalUrl.isNotBlank(),
+                        latestVersion = tag,
+                        downloadUrl = finalUrl,
+                        apkFileName = finalName
+                    )
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+
+            if (res != null) {
+                _uiState.update { it.copy(updateInfo = res) }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context) {
+        val cur = _uiState.value.updateInfo
+        if (!cur.available || cur.downloading || cur.downloadUrl.isBlank()) return
+        _uiState.update { it.copy(updateInfo = cur.copy(downloading = true, downloadProgress = 0.02f, error = null)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                var targetUrl = cur.downloadUrl
+                var conn: HttpURLConnection? = null
+                var redirects = 0
+                while (redirects < 5) {
+                    val c = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 20000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", "AreneRoyale/${BuildConfig.VERSION_NAME}")
+                    }
+                    val code = c.responseCode
+                    if (code in 300..399) {
+                        val loc = c.getHeaderField("Location")
+                        c.disconnect()
+                        if (loc.isNullOrBlank()) error("Redirection invalide")
+                        targetUrl = loc
+                        redirects++
+                    } else {
+                        conn = c
+                        break
+                    }
+                }
+                val activeConn = conn ?: error("Impossible de contacter le serveur")
+                try {
+                    if (activeConn.responseCode !in 200..299) error("Erreur HTTP ${activeConn.responseCode}")
+                    val total = activeConn.contentLengthLong.coerceAtLeast(1L)
+                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                    val fileName = cur.apkFileName.ifBlank { "AreneRoyale-update.apk" }
+                    val outFile = File(dir, fileName)
+                    activeConn.inputStream.use { input ->
+                        outFile.outputStream().use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            var copied = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                copied += n
+                                val frac = (copied.toFloat() / total.toFloat()).coerceIn(0.02f, 0.99f)
+                                _uiState.update { st ->
+                                    st.copy(updateInfo = st.updateInfo.copy(downloadProgress = frac))
+                                }
+                            }
+                        }
+                    }
+                    outFile
+                } finally {
+                    activeConn.disconnect()
+                }
+            }
+
+            result.onSuccess { apkFile ->
+                _uiState.update {
+                    it.copy(updateInfo = it.updateInfo.copy(downloading = false, downloadProgress = 1f, error = null))
+                }
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(installIntent)
+                    }.onFailure {
+                        _uiState.update { st ->
+                            st.copy(updateInfo = st.updateInfo.copy(error = "Installation refusée par Android"))
+                        }
+                    }
+                }
+            }.onFailure {
+                _uiState.update {
+                    it.copy(updateInfo = it.updateInfo.copy(downloading = false, downloadProgress = 0f, error = "Échec du téléchargement"))
+                }
+            }
+        }
+    }
+
+    private fun isNewerVersion(remote: String, local: String): Boolean {
+        val rParts = remote.split(".", "-", "_").mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
+        val lParts = local.split(".", "-", "_").mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
+        val maxLen = maxOf(rParts.size, lParts.size)
+        for (i in 0 until maxLen) {
+            val rv = rParts.getOrElse(i) { 0 }
+            val lv = lParts.getOrElse(i) { 0 }
+            if (rv != lv) return rv > lv
+        }
+        return false
     }
 
     private fun launchMatchWithCfg(cfg: MatchConfig) {

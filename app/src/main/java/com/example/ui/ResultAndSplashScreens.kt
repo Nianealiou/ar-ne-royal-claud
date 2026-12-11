@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.AppUpdateInfo
 import com.example.data.EndMatchResult
 import com.example.data.ProfileState
 import kotlinx.coroutines.delay
@@ -42,12 +43,17 @@ fun SplashScreen(
     progress: Float,
     statusText: String,
     ready: Boolean,
+    updateInfo: AppUpdateInfo = AppUpdateInfo(),
+    onUpdateClick: () -> Unit = {},
     onTapPlay: () -> Unit
 ) {
     var revealCredit by remember { mutableStateOf(false) }
+    var showPlayButton by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(2000L)
         revealCredit = true
+        delay(900L + 2000L)
+        showPlayButton = true
     }
 
     val veilAlpha by animateFloatAsState(
@@ -70,7 +76,7 @@ fun SplashScreen(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                enabled = ready,
+                enabled = ready && showPlayButton,
                 onClick = onTapPlay
             )
             .testTag("splash_screen")
@@ -181,27 +187,63 @@ fun SplashScreen(
             Text(text = statusText, color = Color.White.copy(alpha = 0.88f), fontSize = 12.sp)
         }
 
-        // Bottom-Right Tap to Play CTA (clear of bottom-center "creat by MAN99" banner)
-        if (ready) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .safeDrawingPadding()
-                    .padding(end = 20.dp, bottom = 16.dp)
-                    .clip(SlantedButtonShape(0.08f))
-                    .background(AreneColors.DeepViolet.copy(alpha = 0.88f))
-                    .border(1.5.dp, AreneColors.GoldYellow.copy(alpha = tapAlpha), SlantedButtonShape(0.08f))
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-                    .testTag("splash_tap_button")
-            ) {
-                Text(
-                    text = "TOUCHE POUR JOUER",
-                    fontFamily = BarlowDisplayFont,
-                    fontWeight = FontWeight.Black,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 16.sp,
-                    color = AreneColors.GoldYellow.copy(alpha = tapAlpha)
-                )
+        // Bottom-Right Update + Tap to Play CTA (clear of bottom-center "creat by MAN99" banner)
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .safeDrawingPadding()
+                .padding(end = 20.dp, bottom = 16.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (updateInfo.available) {
+                val updateLabel = when {
+                    updateInfo.downloading -> "TÉLÉCHARGEMENT ${(updateInfo.downloadProgress * 100).toInt()}%"
+                    updateInfo.error != null -> "RÉESSAYER MAJ v${updateInfo.latestVersion}"
+                    else -> "MISE À JOUR v${updateInfo.latestVersion}"
+                }
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(SlantedButtonShape(0.08f))
+                        .background(AreneColors.CyanAccent.copy(alpha = 0.92f))
+                        .border(1.5.dp, Color.White, SlantedButtonShape(0.08f))
+                        .clickable(enabled = !updateInfo.downloading, onClick = onUpdateClick)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("splash_update_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = updateLabel,
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 14.sp,
+                        color = Color(0xFF0A1633)
+                    )
+                }
+            }
+            if (ready && showPlayButton) {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(SlantedButtonShape(0.08f))
+                        .background(AreneColors.DeepViolet.copy(alpha = 0.88f))
+                        .border(1.5.dp, AreneColors.GoldYellow.copy(alpha = tapAlpha), SlantedButtonShape(0.08f))
+                        .clickable(onClick = onTapPlay)
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                        .testTag("splash_tap_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "TOUCHE POUR JOUER",
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 16.sp,
+                        color = AreneColors.GoldYellow.copy(alpha = tapAlpha)
+                    )
+                }
             }
         }
     }

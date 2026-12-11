@@ -2,6 +2,7 @@ package com.example.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -11,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -18,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -73,9 +77,10 @@ fun HudOverlay(
             .fillMaxSize()
             .onSizeChanged { screenSize = it }
     ) {
+        val rootMaxWidth = maxWidth
         val compactH = maxHeight < 420.dp
         val maxBtnHeight = (maxHeight - 155.dp).coerceAtLeast(165.dp)
-        val maxRightWidth = ((maxWidth - 240.dp) * 0.48f).coerceAtLeast(172.dp)
+        val maxRightWidth = ((rootMaxWidth - 240.dp) * 0.48f).coerceAtLeast(172.dp)
         val effectiveBtnScale = minOf(
             settings.btnScale,
             maxBtnHeight / 210.dp,
@@ -248,7 +253,14 @@ fun HudOverlay(
             )
         }
 
-        // Top-Center Banners (Toast, Kill Notification, Multi-Kill, Headshot Shattered Skull)
+        // Top-Center Chrono + Banners (Toast, Kill Notification, Multi-Kill, Headshot Shattered Skull)
+        val timerInf = rememberInfiniteTransition(label = "timerAlert")
+        val timerPulse by timerInf.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(260), RepeatMode.Reverse),
+            label = "timerPulse"
+        )
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -258,6 +270,33 @@ fun HudOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            if (hud.matchTimerText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(SlantedButtonShape(0.08f))
+                        .background(
+                            if (hud.countdownAlert) Color(0xFFE52525).copy(alpha = timerPulse * 0.9f)
+                            else AreneColors.DeepViolet.copy(alpha = 0.88f)
+                        )
+                        .border(
+                            width = if (hud.countdownAlert) 2.dp else 1.5.dp,
+                            color = if (hud.countdownAlert) AreneColors.GoldYellow else AreneColors.CyanAccent.copy(alpha = 0.7f),
+                            shape = SlantedButtonShape(0.08f)
+                        )
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("hud_match_timer")
+                ) {
+                    Text(
+                        text = hud.matchTimerText,
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = if (hud.countdownAlert) 18.sp else 16.sp,
+                        color = if (hud.countdownAlert) Color.White else AreneColors.GoldYellow
+                    )
+                }
+            }
+
             hud.toastMessage?.let { msg ->
                 Box(
                     modifier = Modifier
@@ -338,129 +377,125 @@ fun HudOverlay(
             }
         }
 
-        // Kill Feed (Top Left)
+        // Top-Left: Minimap + Alive/Kill chips, with Live Classement & Kill Feed directly below
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .safeDrawingPadding()
-                .padding(start = 10.dp, top = 8.dp)
-                .widthIn(max = maxWidth * 0.28f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(start = 10.dp, top = 6.dp),
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            hud.killFeed.forEach { entry ->
-                Box(
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                MinimapCanvas(hud, minimapSize)
+                Column(horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    HudChip("${hud.aliveCount} en vie")
+                    HudChip("${hud.kills} élim.")
+                    if (hud.teamScoreText.isNotBlank()) HudChip(hud.teamScoreText)
+                    if (hud.zoneStatusText.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(SlantedButtonShape(0.08f))
+                                .background(AreneColors.MagentaDark.copy(alpha = 0.85f))
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text(hud.zoneStatusText, fontSize = 11.sp, fontWeight = FontWeight.Black, color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            if (hud.leaderboard.isNotEmpty()) {
+                val myRank = hud.leaderboard.indexOfFirst { it.isLocalPlayer }.let { if (it >= 0) it + 1 else 1 }
+                val topRow = hud.leaderboard.first()
+                Row(
                     modifier = Modifier
-                        .background(AreneColors.DeepViolet.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (showLeaderboard) AreneColors.CardViolet else Color(0xCC18222A))
+                        .border(
+                            1.5.dp,
+                            if (showLeaderboard) AreneColors.GoldYellow else Color.White.copy(alpha = 0.45f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { showLeaderboard = !showLeaderboard }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("hud_leaderboard_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Text(entry.text, fontSize = 11.sp, color = Color(entry.colorHex), fontWeight = FontWeight.Bold, maxLines = 1)
+                    Icon(Icons.Default.EmojiEvents, contentDescription = "Classement", tint = AreneColors.GoldYellow, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "#$myRank · ${topRow.name} (${topRow.kills})",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 136.dp)
+                    )
+                }
+                if (showLeaderboard) {
+                    LiveLeaderboardCard(
+                        rows = hud.leaderboard,
+                        maxHeightDp = if (compactH) 120 else 175
+                    )
+                }
+            }
+
+            if (!showLeaderboard && hud.killFeed.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.widthIn(max = minOf(220.dp, rootMaxWidth * 0.28f)),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    hud.killFeed.forEach { entry ->
+                        Box(
+                            modifier = Modifier
+                                .background(AreneColors.DeepViolet.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(entry.text, fontSize = 11.sp, color = Color(entry.colorHex), fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
                 }
             }
         }
 
-        // Top Right Chips + Minimap
+        // Top-Right: FPS/TPS Camera Toggle & Pause Buttons (cleanly separated, >= 48dp touch targets)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .safeDrawingPadding()
-                .padding(end = 10.dp, top = 6.dp),
+                .padding(end = 10.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                HudChip("${hud.aliveCount} en vie")
-                HudChip("${hud.kills} élim.")
-                if (hud.teamScoreText.isNotBlank()) HudChip(hud.teamScoreText)
-                if (hud.matchTimerText.isNotBlank()) HudChip(hud.matchTimerText)
-                if (hud.zoneStatusText.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(SlantedButtonShape(0.08f))
-                            .background(AreneColors.MagentaDark.copy(alpha = 0.85f))
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
-                    ) {
-                        Text(hud.zoneStatusText, fontSize = 11.sp, fontWeight = FontWeight.Black, color = Color.White)
-                    }
-                }
-            }
-            MinimapCanvas(hud, minimapSize)
-        }
-
-        // Pause, Camera & Live Classement Toggle buttons (right upper, cleanly below minimap)
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .safeDrawingPadding()
-                .padding(end = 10.dp, top = controlsTopOffset),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xCC18222A))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleCamera)
+                    .testTag("hud_camera_toggle"),
+                contentAlignment = Alignment.Center
             ) {
-                if (hud.leaderboard.isNotEmpty()) {
-                    val myRank = hud.leaderboard.indexOfFirst { it.isLocalPlayer }.let { if (it >= 0) it + 1 else 1 }
-                    val topRow = hud.leaderboard.first()
-                    Row(
-                        modifier = Modifier
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (showLeaderboard) AreneColors.CardViolet else Color(0xCC18222A))
-                            .border(
-                                1.5.dp,
-                                if (showLeaderboard) AreneColors.GoldYellow else Color.White.copy(alpha = 0.45f),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { showLeaderboard = !showLeaderboard }
-                            .padding(horizontal = 10.dp)
-                            .testTag("hud_leaderboard_button"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(Icons.Default.EmojiEvents, contentDescription = "Classement", tint = AreneColors.GoldYellow, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = "#$myRank · ${topRow.name} (${topRow.kills})",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 118.dp)
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xCC18222A))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                        .clickable(onClick = onToggleCamera)
-                        .testTag("hud_camera_toggle"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(if (hud.isThirdPerson) "TPS" else "FPS", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xCC18222A))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                        .clickable(onClick = onPause)
-                        .testTag("hud_pause_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Pause, contentDescription = "Pause", tint = Color.White, modifier = Modifier.size(22.dp))
-                }
+                Text(if (hud.isThirdPerson) "TPS" else "FPS", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
-
-            if (showLeaderboard && hud.leaderboard.isNotEmpty()) {
-                LiveLeaderboardCard(
-                    rows = hud.leaderboard,
-                    maxHeightDp = if (compactH) 150 else 210
-                )
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xCC18222A))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .clickable(onClick = onPause)
+                    .testTag("hud_pause_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Pause, contentDescription = "Pause", tint = Color.White, modifier = Modifier.size(22.dp))
             }
         }
 
@@ -511,7 +546,7 @@ fun HudOverlay(
             }
         }
 
-        // Bottom Center HUD: Ammo, Grenade selector, Slots (tap equip / long-press drop), Shield & HP Bars, Stamina/Jetpack
+        // Bottom Center HUD: Ammo, Mini Grenade Icons, Grenade badge, Slots, Shield & HP Bars, Stamina/Jetpack
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -524,6 +559,52 @@ fun HudOverlay(
             if (hud.reloading) {
                 Box(modifier = Modifier.fillMaxWidth().height(5.dp).background(Color.Black.copy(alpha = 0.6f))) {
                     Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(hud.reloadProgress).background(AreneColors.GoldYellow))
+                }
+            }
+
+            if (hud.heldNadeTypes.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = centerWidth)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    hud.heldNadeTypes.forEach { nId ->
+                        val nd = GameCatalog.GRENADES.getOrElse(nId) { GameCatalog.GRENADES[0] }
+                        val selectedNade = nId == hud.currentNadeId
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selectedNade) Color(nd.colorHex).copy(alpha = 0.34f)
+                                    else AreneColors.DeepViolet.copy(alpha = 0.78f)
+                                )
+                                .border(
+                                    width = if (selectedNade) 2.dp else 1.dp,
+                                    color = if (selectedNade) AreneColors.GoldYellow else Color(nd.colorHex),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { input.selectNadeTypeRequest = nId }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("hud_nade_type_$nId"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(nd.colorHex))
+                            )
+                            Image(
+                                painter = painterResource(R.drawable.ic_hud_grenade),
+                                contentDescription = nd.name,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -543,16 +624,17 @@ fun HudOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(AreneColors.DeepViolet.copy(alpha = 0.78f))
                         .border(1.dp, Color(hud.currentNadeColor), RoundedCornerShape(6.dp))
                         .clickable { input.cycleNadeEdge = true }
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                         .testTag("hud_grenade_cycle")
                 ) {
                     Image(
                         painter = painterResource(R.drawable.ic_hud_grenade),
-                        contentDescription = null,
+                        contentDescription = "Changer de grenade",
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
@@ -785,37 +867,38 @@ fun HudOverlay(
                 modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-((fireSz - smSz) * 0.5f)).dp, y = row2Y.dp).testTag("hud_reload_button")
             ) { input.reloadEdge = true }
 
-            // Aim / ADS
-            HoldActionButton(
+            // Aim / ADS Toggle (1st tap locks zoom & movement, 2nd tap unlocks)
+            TapActionButton(
                 drawableRes = R.drawable.ic_hud_aim,
-                desc = "Viser",
+                desc = if (hud.isAdsLocked) "Déverrouiller visée" else "Viser (verrouiller)",
                 sizeDp = smSz,
-                bg = AreneColors.CardViolet.copy(alpha = 0.88f),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row1Y.dp).testTag("hud_aim_button"),
-                onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
-                onPressChanged = { input.adsHeld = it }
-            )
+                bg = if (hud.isAdsLocked) AreneColors.CyanAccent.copy(alpha = 0.92f) else AreneColors.CardViolet.copy(alpha = 0.88f),
+                borderColor = if (hud.isAdsLocked) AreneColors.GoldYellow else Color.White.copy(alpha = 0.5f),
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row1Y.dp).testTag("hud_aim_button")
+            ) { input.adsToggleEdge = true }
 
             // Sprint
+            val sprintOn = input.sprintToggle || hud.isSprinting
             TapActionButton(
                 drawableRes = R.drawable.ic_hud_sprint,
                 desc = "Sprinter",
                 sizeDp = smSz,
-                bg = if (input.sprintToggle) Color(0xDD32A8E8) else Color(0xAA247EAE),
+                bg = if (sprintOn) Color(0xEE32A8E8) else Color(0xAA247EAE),
+                borderColor = if (sprintOn) AreneColors.GoldYellow else Color.White.copy(alpha = 0.5f),
                 modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row2Y.dp).testTag("hud_sprint_button")
             ) { input.sprintToggle = !input.sprintToggle }
 
-            // Jump / Parachute / Jetpack (Tap = jump / open chute, Hold = Jetpack + drag to aim)
+            // Jump / Parachute / Jetpack (1st tap = normal jump, 2nd air tap/hold = Jetpack + drag to aim)
             val jumpDrawable = when {
                 hud.mode == "drop" -> R.drawable.ic_hud_parachute
-                hud.mode == "normal" && hud.jetFuel < 0.96f -> R.drawable.ic_hud_jetpack
+                hud.mode == "normal" && hud.canJetpack -> R.drawable.ic_hud_jetpack
                 else -> R.drawable.ic_hud_jump
             }
             HoldActionButton(
                 drawableRes = jumpDrawable,
-                desc = if (hud.mode == "plane") "Sauter" else if (hud.mode == "drop") "Parachute" else "Saut / Jetpack",
+                desc = if (hud.mode == "plane") "Sauter" else if (hud.mode == "drop") "Parachute" else if (hud.canJetpack) "Jetpack" else "Sauter",
                 sizeDp = mdSz,
-                bg = AreneColors.DeepViolet.copy(alpha = 0.82f),
+                bg = if (hud.canJetpack) Color(0xDD177AA8) else AreneColors.DeepViolet.copy(alpha = 0.82f),
                 modifier = Modifier.align(Alignment.BottomEnd).offset(x = col2X.dp, y = (-(smSz + gap + 2f)).dp).testTag("hud_jump_button"),
                 onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
                 onPressChanged = { pressed ->
@@ -849,6 +932,84 @@ fun HudOverlay(
                         modifier = Modifier.align(Alignment.TopStart).offset(x = 54.dp).testTag("hud_scope_breath_button"),
                         onPressChanged = { input.breathHeld = it }
                     )
+                }
+            }
+        }
+
+        // Death Countdown (3-2-1) & Manual Respawn Button Overlay
+        if (hud.isDeadWaiting) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x88080518))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                ev.changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AreneColors.DeepViolet.copy(alpha = 0.94f))
+                        .border(2.dp, if (hud.playerRespawnReady) AreneColors.GoldYellow else Color(0xFFFF4D4D), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 28.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "ÉLIMINÉ",
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 28.sp,
+                        color = Color(0xFFFF5A5A)
+                    )
+                    if (hud.playerRespawnSec > 0) {
+                        Text(
+                            text = "${hud.playerRespawnSec}",
+                            fontFamily = BarlowDisplayFont,
+                            fontWeight = FontWeight.Black,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 44.sp,
+                            color = AreneColors.GoldYellow
+                        )
+                        Text(
+                            text = "Réapparition dans ${hud.playerRespawnSec} s…",
+                            fontSize = 14.sp,
+                            color = Color.White.copy(alpha = 0.85f)
+                        )
+                    } else if (hud.playerRespawnReady) {
+                        Button(
+                            onClick = { input.respawnEdge = true },
+                            shape = SlantedButtonShape(0.06f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AreneColors.GoldYellow,
+                                contentColor = Color(0xFF1A0B4A)
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 200.dp, minHeight = 52.dp)
+                                .testTag("hud_respawn_button")
+                        ) {
+                            Text(
+                                text = "RÉAPPARAÎTRE",
+                                fontFamily = BarlowDisplayFont,
+                                fontWeight = FontWeight.Black,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 19.sp
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Fin de manche…",
+                            fontSize = 14.sp,
+                            color = Color.White.copy(alpha = 0.8f)
+                        )
+                    }
                 }
             }
         }
@@ -1025,6 +1186,7 @@ private fun TapActionButton(
     desc: String,
     sizeDp: Float,
     bg: Color = AreneColors.DeepViolet.copy(alpha = 0.72f),
+    borderColor: Color = Color.White.copy(alpha = 0.5f),
     modifier: Modifier = Modifier,
     onTap: () -> Unit
 ) {
@@ -1033,7 +1195,7 @@ private fun TapActionButton(
             .size(sizeDp.dp.coerceAtLeast(48.dp))
             .clip(CircleShape)
             .background(bg)
-            .border(2.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+            .border(2.dp, borderColor, CircleShape)
             .clickable(onClick = onTap),
         contentAlignment = Alignment.Center
     ) {

@@ -12,7 +12,9 @@ data class MapDef(
     val fogColor: Int,
     val sunDir: FloatArray,
     val ambientSfx: String,
-    val stepSfx: String
+    val stepSfx: String,
+    val undergroundOnly: Boolean = false,
+    val allowCargo: Boolean = true
 )
 
 data class WeaponModelDef(
@@ -92,7 +94,20 @@ data class CharModelDef(
 data class GrenadeDef(
     val id: Int,
     val name: String,
-    val colorHex: Int
+    val colorHex: Int,
+    val description: String = "",
+    val tip: String = ""
+)
+
+data class AppUpdateInfo(
+    val checked: Boolean = false,
+    val available: Boolean = false,
+    val latestVersion: String = "",
+    val downloadUrl: String = "",
+    val apkFileName: String = "",
+    val downloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val error: String? = null
 )
 
 data class LookConfig(
@@ -115,7 +130,8 @@ data class SettingsState(
     val btnScale: Float = 1.0f,
     val btnOpacity: Float = 1.0f,
     val aimAssist: Boolean = true,
-    val autoDrs: Boolean = true
+    val autoDrs: Boolean = true,
+    val hideTutorial: Boolean = false
 )
 
 data class ProfileState(
@@ -154,9 +170,15 @@ data class MatchConfig(
     val flagsCount: Int = 3,
     val myTeam: Int = 0,         // 0=A, 1=B, 2=C, -1=Aléatoire
     val zoneEnabled: Boolean = true,
-    val customStartWeapons: Boolean = false
+    val customStartWeapons: Boolean = false,
+    val cargoSpawnEnabled: Boolean = true
 ) {
     val isRespawn: Boolean get() = lives != 1
+    val effectiveCargo: Boolean
+        get() {
+            val md = GameCatalog.MAPS.getOrElse(mapIndex) { GameCatalog.MAPS[0] }
+            return cargoSpawnEnabled && !isRespawn && md.allowCargo
+        }
 }
 
 enum class AppScreen {
@@ -204,20 +226,26 @@ data class HudUiState(
     val kills: Int = 0,
     val deaths: Int = 0,
     val matchTimerText: String = "",
+    val countdownAlert: Boolean = false,
     val zoneStatusText: String = "",
     val teamScoreText: String = "",
     val flagPromptText: String? = null,
     val ammoText: String = "",
     val nadesCount: Int = 0,
+    val currentNadeId: Int = 0,
     val currentNadeName: String = "",
     val currentNadeColor: Int = 0xFFFF4444.toInt(),
+    val heldNadeTypes: List<Int> = emptyList(),
     val jetFuel: Float = 1f,
     val stamina: Float = 1f,
+    val canJetpack: Boolean = false,
+    val isSprinting: Boolean = false,
     val mode: String = "normal", // plane, drop, chute, normal, dead
     val stance: Int = 0,         // 0=stand, 1=crouch, 2=prone
     val reloading: Boolean = false,
     val reloadProgress: Float = 0f,
     val isAds: Boolean = false,
+    val isAdsLocked: Boolean = false,
     val isScope: Boolean = false,
     val scopeZoom: Float = 1f,
     val canBreathHold: Boolean = false,
@@ -251,7 +279,10 @@ data class HudUiState(
     val killBannerSub: String? = null,
     val killBannerColor: Int = 0xFFFFFFFF.toInt(),
     val multiKillText: String? = null,
-    val leaderboard: List<LeaderboardRowUi> = emptyList()
+    val leaderboard: List<LeaderboardRowUi> = emptyList(),
+    val isDeadWaiting: Boolean = false,
+    val playerRespawnSec: Int = 0,
+    val playerRespawnReady: Boolean = false
 )
 
 data class EndMatchResult(
@@ -275,8 +306,9 @@ object GameCatalog {
         MapDef(0, "Désert", "desert", 0xF0DBB0, 0x4A86C8, 0xC9A368, 0xE8D6B0, floatArrayOf(0.5f, 0.75f, 0.35f), "desert-wind", "step_sand"),
         MapDef(1, "Forêt", "jungle", 0xCFE3B6, 0x5A9488, 0x3A6B3C, 0xC9DFB0, floatArrayOf(-0.4f, 0.8f, 0.3f), "forest", "step_grass"),
         MapDef(2, "Ville", "city", 0xD4DCE8, 0x7090B4, 0x585C60, 0xD0D8E0, floatArrayOf(0.3f, 0.7f, -0.5f), "city-night", "step_stone"),
-        MapDef(3, "Neige", "snow", 0xEAF2F8, 0x86ACD4, 0xE8F0F4, 0xE4ECF5, floatArrayOf(-0.5f, 0.6f, 0.5f), "wind", "step_snow"),
-        MapDef(4, "Entrepôt", "warehouse", 0xD8E0E8, 0x6F93B8, 0x707478, 0xD5DCE2, floatArrayOf(0.4f, 0.8f, 0.2f), "wind", "step_metal")
+        MapDef(3, "Neige", "snow", 0xEAF2F8, 0x86ACD4, 0xE8F0F4, 0xE4ECF5, floatArrayOf(-0.5f, 0.6f, 0.5f), "wind", "step_snow", undergroundOnly = false, allowCargo = true),
+        MapDef(4, "Entrepôt", "warehouse", 0xD8E0E8, 0x6F93B8, 0x707478, 0xD5DCE2, floatArrayOf(0.4f, 0.8f, 0.2f), "wind", "step_metal"),
+        MapDef(5, "Neige (Sous-sol)", "snow", 0x9BB7D4, 0x3F6186, 0x637382, 0x61788E, floatArrayOf(-0.3f, 0.7f, 0.4f), "wind", "step_concrete", undergroundOnly = true, allowCargo = false)
     )
 
     val CHAR_MODELS = listOf(
@@ -289,11 +321,11 @@ object GameCatalog {
     )
 
     val GRENADES = listOf(
-        GrenadeDef(0, "Explosive", 0xFFFF4444.toInt()),
-        GrenadeDef(1, "Fumigène", 0xFFCFD8DC.toInt()),
-        GrenadeDef(2, "Gaz toxique", 0xFF4CAF50.toInt()),
-        GrenadeDef(3, "Bouclier", 0xFF36E2FF.toInt()),
-        GrenadeDef(4, "Incendiaire", 0xFFFF9800.toInt())
+        GrenadeDef(0, "Explosive", 0xFFFF4444.toInt(), "Déflagre après un court délai en projetant une onde de choc destructrice dans un rayon de 5,2 m.", "Attention : ne la lancez jamais à bout portant, l'explosion vous blesse aussi !"),
+        GrenadeDef(1, "Fumigène", 0xFFCFD8DC.toInt(), "Déploie un épais rideau de fumée opaque pendant 12 s qui bloque la vue des bots et des ennemis.", "Idéale pour traverser un découvert, fuir ou sécuriser un drapeau."),
+        GrenadeDef(2, "Gaz toxique", 0xFF4CAF50.toInt(), "Libère un nuage toxique vert qui inflige des dégâts continus pendant 10 s dans la zone.", "Utile pour déloger un adversaire caché derrière un abri."),
+        GrenadeDef(3, "Bouclier", 0xFF36E2FF.toInt(), "Génère un dôme énergétique régénérant +50 bouclier et +20 santé aux alliés proches.", "Lancez-la à vos pieds avant un duel difficile."),
+        GrenadeDef(4, "Incendiaire", 0xFFFF9800.toInt(), "Enflamme le sol pendant 9 s et inflige de lourds dégâts de brûlure à tout combattant dedans.", "Parfaite pour couper un couloir ou empêcher une poursuite.")
     )
 
     val CLOTH_COLORS = listOf(
@@ -417,6 +449,17 @@ object GameCatalog {
         w.cat == "Pistolet" -> "pistol_shot"
         w.id == 8 -> "ar_burst"
         else -> "ar_shot"
+    }
+
+    fun weaponInfo(w: WeaponStat): Pair<String, String> = when {
+        w.isMelee -> "Arme de corps à corps rapide (portée ${w.reach} m), silencieuse et sans munitions." to "Approchez au contact ou attaquez à revers en sautant."
+        w.isRocket -> "Lanceur explosif à zone d'impact (${w.blastRadius} m). Lourds dégâts sur un groupe." to "Attention : ne tirez jamais trop près d'un mur ou de vos pieds !"
+        w.isFlame -> "Projette un jet continu de flammes à courte portée (22 m)." to "Efficace pour pousser dans un bâtiment ou en sous-sol."
+        w.isSniper -> "Tir de précision longue distance avec lunette multi-zoom (${w.dmg.toInt()} dégâts)." to "En mode zoom, votre déplacement est bloqué : stabilisez puis tirez à la tête."
+        w.cat == "Pompe" -> "Tire ${w.pellets} plombs par coup, dévastateur à courte distance." to "Maintenez la pression au corps à corps et rechargez à couvert."
+        w.cat == "Pistolet" -> "Arme de poing maniable à visée rapide (${w.mag} balles)." to "Compatible double pistolet dans l'atelier."
+        w.cat == "Mitraillette" || w.cat == "Mitrailleuse" -> "Cadence élevée (${w.mag} balles) idéale pour arroser une cible mobile." to "Contrôlez les rafales pour limiter la dispersion."
+        else -> "Fusil polyvalent adapté aux combats à moyenne et longue portée." to "Utilisez la visée (toggle) pour maximiser la précision."
     }
 
     val CATEGORIES = listOf("Fusil", "Pistolet", "Pompe", "Sniper", "Mitraillette", "Mitrailleuse", "Roquette", "Couteau")

@@ -9,10 +9,11 @@ android {
 
     defaultConfig {
         applicationId = "com.aistudio.areneroyale.kxmpzq"
-        minSdk = 26
-        targetSdk = 36
-        versionCode = 1
-        versionName = "8.2"
+        minSdk = (findProperty("overrideMinSdk") as String?)?.toIntOrNull() ?: 24
+        targetSdk = (findProperty("overrideTargetSdk") as String?)?.toIntOrNull() ?: 36
+        versionCode = 2
+        versionName = "8.3"
+        buildConfigField("String", "GITHUB_REPO", "\"Nianealiou/ar-ne-royal-claud\"")
     }
 
     signingConfigs {

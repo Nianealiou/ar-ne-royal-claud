@@ -112,7 +112,8 @@ class GlbLoader(private val assets: AssetManager) {
                     emissiveIntensity = extEm,
                     imageBytes = imgData,
                     doubleSided = m.optBoolean("doubleSided", true),
-                    lookMode = lookMode
+                    lookMode = lookMode,
+                    isWater = name.contains("water", ignoreCase = true)
                 )
             }
         }

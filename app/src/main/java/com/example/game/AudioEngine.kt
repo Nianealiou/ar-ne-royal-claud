@@ -37,6 +37,7 @@ class AudioEngine(private val context: Context) {
     @Volatile private var listenerY = 0f
     @Volatile private var listenerZ = 0f
     @Volatile private var listenerYaw = 0f
+    @Volatile private var playerStepStreamId: Int = 0
 
     init {
         preloadEssential()
@@ -59,7 +60,7 @@ class AudioEngine(private val context: Context) {
             "hit_wood", "ricochet", "flyby", "explosion", "explosion_big", "grenade_pin",
             "grenade_bounce", "step_dirt", "step_concrete", "step_gravel", "step_metal",
             "step_snow", "step_sand", "step_grass", "step_stone", "jump", "land",
-            "knife", "hitmarker", "low_ammo", "click", "victory", "game_over",
+            "knife", "hitmarker", "low_ammo", "click", "countdown_beep", "victory", "game_over",
             "chest_open", "item_equip", "health", "ammo", "power_up", "hurt", "chute", "whoosh", "flame",
             "body_fall", "voice_headshot", "voice_double_kill", "voice_triple_kill",
             "voice_quadra_kill", "voice_penta_kill", "voice_ten_kills"
@@ -82,6 +83,14 @@ class AudioEngine(private val context: Context) {
 
     fun setListener(x: Float, y: Float, z: Float, yaw: Float) {
         listenerX = x; listenerY = y; listenerZ = z; listenerYaw = yaw
+    }
+
+    fun stopPlayerSteps() {
+        val sid = playerStepStreamId
+        if (sid != 0) {
+            soundPool.stop(sid)
+            playerStepStreamId = 0
+        }
     }
 
     fun play(
@@ -115,7 +124,12 @@ class AudioEngine(private val context: Context) {
         val left = (gain * (1f - max(0f, pan) * 0.75f)).coerceIn(0f, 1f)
         val right = (gain * (1f - max(0f, -pan) * 0.75f)).coerceIn(0f, 1f)
         val rate = if (jitter > 0f) (1f + ((Math.random().toFloat() - 0.5f) * jitter)).coerceIn(0.6f, 1.6f) else 1f
-        soundPool.play(id, left, right, 1, 0, rate)
+        val isLocalStep = pos == null && name.startsWith("step_")
+        if (isLocalStep) stopPlayerSteps()
+        val streamId = soundPool.play(id, left, right, 1, 0, rate)
+        if (isLocalStep && streamId != 0) {
+            playerStepStreamId = streamId
+        }
     }
 
     fun startAmbient(sfxName: String) {
@@ -158,7 +172,8 @@ class AudioEngine(private val context: Context) {
         if (!soundEnabled) return
         val id = loadedIds["voice_headshot"] ?: loadSound("voice_headshot")
         if (id != 0) {
-            play("voice_headshot", 1.0f)
+            val vGain = (masterVolume * 1.25f).coerceIn(0.65f, 1.0f)
+            soundPool.play(id, vGain, vGain, 2, 0, 1f)
         } else if (ttsReady) {
             try {
                 tts?.setPitch(0.82f)
@@ -183,7 +198,8 @@ class AudioEngine(private val context: Context) {
             if (!soundEnabled) return@Runnable
             val id = loadedIds[sfx] ?: loadSound(sfx)
             if (id != 0) {
-                play(sfx, 1.0f)
+                val vGain = (masterVolume * 1.25f).coerceIn(0.65f, 1.0f)
+                soundPool.play(id, vGain, vGain, 2, 0, 1f)
             } else if (ttsReady) {
                 try {
                     tts?.setPitch(0.86f)

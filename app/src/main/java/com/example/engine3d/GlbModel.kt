@@ -10,7 +10,8 @@ data class GlbMaterial(
     val emissiveIntensity: Float = 1f,
     val imageBytes: ByteArray? = null,
     val doubleSided: Boolean = true,
-    val lookMode: Int = 3 // 0=untinted, 1=skin, 2=hair, 3=cloth/parts
+    val lookMode: Int = 3, // 0=untinted, 1=skin, 2=hair, 3=cloth/parts
+    val isWater: Boolean = false
 )
 
 class GlbPrimitive(

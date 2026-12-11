@@ -106,6 +106,10 @@ class Fighter(
     var swingYaw: Float = 0f
     var swingPitch: Float = 0f
     var lastFireSide: Int = 0
+    var airJumpCount: Int = 0
+    var jetArmed: Boolean = false
+    var isZoomLocked: Boolean = false
+    var respawnReady: Boolean = false
     var dodgeActiveT: Float = 0f
     var dodgeDir: Float = 1f
     var dodgeOscT: Float = 0f
@@ -121,7 +125,8 @@ class ChestObj(
     val pos: Vec3,
     var yaw: Float,
     var open: Boolean = false,
-    var openAnim: Float = 0f
+    var openAnim: Float = 0f,
+    var restockT: Float = 0f
 )
 
 class LootObj(
@@ -145,7 +150,7 @@ class GrenadeObj(
 
 class NadeCloudObj(
     val pos: Vec3,
-    val typeId: Int,
+    val typeId: Int, // 0=explosive shockwave/fireball, 1=smoke, 2=gas, 3=shield dome, 4=incendiary fire
     val radius: Float,
     var life: Float,
     val maxLife: Float,
@@ -232,6 +237,48 @@ class CargoPlaneState {
     var dropPoint: Vec3 = Vec3()
 }
 
+data class RenderFighterSnap(
+    val id: Int,
+    val color: Int,
+    val charIndex: Int,
+    val look: LookConfig,
+    val pos: Vec3,
+    val vel: Vec3,
+    val yaw: Float,
+    val pitch: Float,
+    val alive: Boolean,
+    val mode: String,
+    val stance: Int,
+    val ground: Boolean,
+    val dive: Boolean,
+    val jet: Boolean,
+    val sprint: Boolean,
+    val ads: Float,
+    val reloadFrac: Float,
+    val lastFireT: Float,
+    val meleeSwingT: Float,
+    val deadT: Float,
+    val dodgeActiveT: Float,
+    val dodgeDir: Float,
+    val dodgeOscT: Float,
+    val activeWeaponId: Int,
+    val activeWeaponIsMelee: Boolean,
+    val dualId: Int
+)
+
+data class RenderChestSnap(val pos: Vec3, val yaw: Float, val open: Boolean, val openAnim: Float)
+data class RenderLootSnap(val kind: String, val weaponId: Int, val pos: Vec3, val age: Float)
+data class RenderNadeSnap(val typeId: Int, val pos: Vec3)
+data class RenderCloudSnap(val pos: Vec3, val typeId: Int, val radius: Float, val life: Float, val maxLife: Float)
+data class RenderRocketSnap(val pos: Vec3)
+data class RenderTracerSnap(val start: Vec3, val end: Vec3, val colorHex: Int, val life: Float, val maxLife: Float)
+data class RenderParticleSnap(val pos: Vec3, val colorHex: Int, val size: Float, val life: Float, val maxLife: Float)
+data class RenderBaseSnap(val team: Int, val pos: Vec3)
+data class RenderFlagSnap(val state: String, val homeTeam: Int, val pos: Vec3)
+data class RenderSkullSnap(val pos: Vec3, val life: Float, val maxLife: Float)
+data class RenderPlaneSnap(val active: Boolean, val pos: Vec3, val yaw: Float)
+data class RenderZoneSnap(val active: Boolean, val center: Vec3, val r: Float)
+
 data class RenderSceneSnapshot(
     val isLobby: Boolean,
     val mapIndex: Int,
@@ -248,7 +295,7 @@ data class RenderSceneSnapshot(
     val lobbyOrbitYaw: Float,
     val lobbyOrbitZoom: Float,
     val lobbyFirePulse: Float,
-    val fighters: List<Fighter>,
+    val fighters: List<RenderFighterSnap>,
     val localPlayerId: Int,
     val isThirdPerson: Boolean,
     val isScopeActive: Boolean,
@@ -259,19 +306,21 @@ data class RenderSceneSnapshot(
     val fpsAdsFrac: Float,
     val fpsDualPistol: Boolean,
     val fpsFlash: Boolean,
-    val plane: CargoPlaneState,
-    val zone: StormZone,
-    val chests: List<ChestObj>,
-    val loot: List<LootObj>,
-    val nades: List<GrenadeObj>,
-    val clouds: List<NadeCloudObj>,
-    val rockets: List<RocketObj>,
-    val tracers: List<TracerObj>,
-    val particles: List<ParticleObj>,
-    val bases: List<TeamBaseObj>,
-    val flags: List<FlagObj>,
+    val fpsWeaponId: Int,
+    val fpsWeaponIsMelee: Boolean,
+    val plane: RenderPlaneSnap,
+    val zone: RenderZoneSnap,
+    val chests: List<RenderChestSnap>,
+    val loot: List<RenderLootSnap>,
+    val nades: List<RenderNadeSnap>,
+    val clouds: List<RenderCloudSnap>,
+    val rockets: List<RenderRocketSnap>,
+    val tracers: List<RenderTracerSnap>,
+    val particles: List<RenderParticleSnap>,
+    val bases: List<RenderBaseSnap>,
+    val flags: List<RenderFlagSnap>,
     val throwArcPoints: List<Vec3>,
     val throwArcEnd: Vec3?,
     val throwArcNormal: Vec3?,
-    val skullBreaks: List<SkullBreakObj> = emptyList()
+    val skullBreaks: List<RenderSkullSnap> = emptyList()
 )

@@ -28,6 +28,8 @@ class GlbRendererHelper {
     private var uFogNearLoc = -1
     private var uFogFarLoc = -1
     private var uUseFogLoc = -1
+    private var uTimeLoc = -1
+    private var uIsWaterLoc = -1
 
     private var uLookModeLoc = -1
     private var uLookSkinLoc = -1
@@ -44,6 +46,12 @@ class GlbRendererHelper {
     private var uUseShoesLoc = -1
 
     private val ident = FloatArray(16).also { Mat4Util.identity(it) }
+
+    private data class DeferredWaterPrim(
+        val mat: FloatArray,
+        val prim: GlbPrimitive,
+        val material: GlbMaterial
+    )
 
     fun initProgram() {
         programId = GlesShaders.compileProgram(GlesShaders.MESH_VERT, GlesShaders.MESH_FRAG)
@@ -63,6 +71,8 @@ class GlbRendererHelper {
         uFogNearLoc = GLES30.glGetUniformLocation(programId, "uFogNear")
         uFogFarLoc = GLES30.glGetUniformLocation(programId, "uFogFar")
         uUseFogLoc = GLES30.glGetUniformLocation(programId, "uUseFog")
+        uTimeLoc = GLES30.glGetUniformLocation(programId, "uTime")
+        uIsWaterLoc = GLES30.glGetUniformLocation(programId, "uIsWater")
 
         uLookModeLoc = GLES30.glGetUniformLocation(programId, "uLookMode")
         uLookSkinLoc = GLES30.glGetUniformLocation(programId, "uLookSkin")
@@ -88,7 +98,8 @@ class GlbRendererHelper {
         fogRgb: FloatArray,
         fogNear: Float,
         fogFar: Float,
-        useFog: Boolean
+        useFog: Boolean,
+        timeSec: Float = 0f
     ) {
         GLES30.glUseProgram(programId)
         GLES30.glUniformMatrix4fv(uViewProjLoc, 1, false, viewProj, 0)
@@ -100,6 +111,8 @@ class GlbRendererHelper {
         GLES30.glUniform1f(uFogNearLoc, fogNear)
         GLES30.glUniform1f(uFogFarLoc, fogFar)
         GLES30.glUniform1f(uUseFogLoc, if (useFog) 1f else 0f)
+        GLES30.glUniform1f(uTimeLoc, timeSec)
+        GLES30.glUniform1i(uIsWaterLoc, 0)
         clearLookUniforms()
     }
 
@@ -149,6 +162,41 @@ class GlbRendererHelper {
         val nodeMats = Array(model.nodes.size) { FloatArray(16) }
         val local = FloatArray(16)
         val tmpRot = FloatArray(16)
+        val waterQueue = ArrayList<DeferredWaterPrim>()
+
+        fun drawPrimitive(prim: GlbPrimitive, mat: GlbMaterial) {
+            val srcCol = overrideBaseColor ?: mat.baseColor
+            if (alphaScale < 0.999f) {
+                val tinted = floatArrayOf(srcCol[0], srcCol[1], srcCol[2], (srcCol[3] * alphaScale).coerceIn(0f, 1f))
+                GLES30.glUniform4fv(uBaseColorLoc, 1, tinted, 0)
+            } else {
+                GLES30.glUniform4fv(uBaseColorLoc, 1, srcCol, 0)
+            }
+            GLES30.glUniform3f(
+                uEmissiveLoc,
+                mat.emissive[0] * mat.emissiveIntensity,
+                mat.emissive[1] * mat.emissiveIntensity,
+                mat.emissive[2] * mat.emissiveIntensity
+            )
+            if (applyLookTint) {
+                GLES30.glUniform1i(uLookModeLoc, mat.lookMode)
+            } else {
+                GLES30.glUniform1i(uLookModeLoc, 0)
+            }
+            if (prim.textureId != 0) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, prim.textureId)
+                GLES30.glUniform1i(uTexLoc, 0)
+                GLES30.glUniform1i(uHasTexLoc, 1)
+            } else {
+                GLES30.glUniform1i(uHasTexLoc, 0)
+            }
+            if (mat.doubleSided) GLES30.glDisable(GLES30.GL_CULL_FACE) else GLES30.glEnable(GLES30.GL_CULL_FACE)
+            GLES30.glBindVertexArray(prim.vaoId)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, prim.indices.size, GLES30.GL_UNSIGNED_INT, 0)
+            GLES30.glBindVertexArray(0)
+        }
+
         fun visit(idx: Int, parent: FloatArray) {
             val n = model.nodes[idx]
             if (n.name == "Pistol") return
@@ -188,44 +236,33 @@ class GlbRendererHelper {
                     GLES30.glUniform1i(uSkinnedLoc, 0)
                 }
                 for (prim in mesh.primitives) {
-                    ensureUploaded(prim, model.materials[prim.materialIndex])
                     val mat = model.materials[prim.materialIndex]
-                    val srcCol = overrideBaseColor ?: mat.baseColor
-                    if (alphaScale < 0.999f) {
-                        val tinted = floatArrayOf(srcCol[0], srcCol[1], srcCol[2], (srcCol[3] * alphaScale).coerceIn(0f, 1f))
-                        GLES30.glUniform4fv(uBaseColorLoc, 1, tinted, 0)
+                    ensureUploaded(prim, mat)
+                    if (mat.isWater && !skinned) {
+                        waterQueue.add(DeferredWaterPrim(nodeMats[idx].copyOf(), prim, mat))
                     } else {
-                        GLES30.glUniform4fv(uBaseColorLoc, 1, srcCol, 0)
+                        drawPrimitive(prim, mat)
                     }
-                    GLES30.glUniform3f(
-                        uEmissiveLoc,
-                        mat.emissive[0] * mat.emissiveIntensity,
-                        mat.emissive[1] * mat.emissiveIntensity,
-                        mat.emissive[2] * mat.emissiveIntensity
-                    )
-                    if (applyLookTint) {
-                        GLES30.glUniform1i(uLookModeLoc, mat.lookMode)
-                    } else {
-                        GLES30.glUniform1i(uLookModeLoc, 0)
-                    }
-                    if (prim.textureId != 0) {
-                        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, prim.textureId)
-                        GLES30.glUniform1i(uTexLoc, 0)
-                        GLES30.glUniform1i(uHasTexLoc, 1)
-                    } else {
-                        GLES30.glUniform1i(uHasTexLoc, 0)
-                    }
-                    if (mat.doubleSided) GLES30.glDisable(GLES30.GL_CULL_FACE) else GLES30.glEnable(GLES30.GL_CULL_FACE)
-                    GLES30.glBindVertexArray(prim.vaoId)
-                    GLES30.glDrawElements(GLES30.GL_TRIANGLES, prim.indices.size, GLES30.GL_UNSIGNED_INT, 0)
-                    GLES30.glBindVertexArray(0)
                 }
             }
             for (c in n.children) visit(c, nodeMats[idx])
         }
         for (r in model.rootNodes) {
             if (r in model.nodes.indices) visit(r, rootTransform)
+        }
+        if (waterQueue.isNotEmpty()) {
+            GLES30.glEnable(GLES30.GL_BLEND)
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            GLES30.glDepthMask(false)
+            GLES30.glUniform1i(uIsWaterLoc, 1)
+            GLES30.glUniform1i(uSkinnedLoc, 0)
+            for (wp in waterQueue) {
+                GLES30.glUniformMatrix4fv(uModelLoc, 1, false, wp.mat, 0)
+                drawPrimitive(wp.prim, wp.material)
+            }
+            GLES30.glUniform1i(uIsWaterLoc, 0)
+            GLES30.glDepthMask(true)
+            GLES30.glDisable(GLES30.GL_BLEND)
         }
         GLES30.glUniform1i(uSkinnedLoc, 0)
         GLES30.glUniform1i(uLookModeLoc, 0)
@@ -237,6 +274,7 @@ class GlbRendererHelper {
         GLES30.glUniform1i(uSkinnedLoc, 0)
         GLES30.glUniform1i(uLookModeLoc, 0)
         GLES30.glUniform1i(uHasTexLoc, 0)
+        GLES30.glUniform1i(uIsWaterLoc, 0)
         GLES30.glUniform4fv(uBaseColorLoc, 1, rgba, 0)
         GLES30.glUniform3fv(uEmissiveLoc, 1, emissiveRgb, 0)
         if (doubleSided) GLES30.glDisable(GLES30.GL_CULL_FACE) else GLES30.glEnable(GLES30.GL_CULL_FACE)

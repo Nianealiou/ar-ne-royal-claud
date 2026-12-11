@@ -44,7 +44,8 @@ class PrefStorage(context: Context) {
                     btnScale = it.optDouble("bs", 1.0).toFloat().coerceIn(0.7f, 1.3f),
                     btnOpacity = it.optDouble("bo", 1.0).toFloat().coerceIn(0.3f, 1.0f),
                     aimAssist = it.optBoolean("aa", true),
-                    autoDrs = it.optBoolean("drs", true)
+                    autoDrs = it.optBoolean("drs", true),
+                    hideTutorial = it.optBoolean("ht", false)
                 )
             } ?: SettingsState()
 
@@ -96,7 +97,8 @@ class PrefStorage(context: Context) {
                     flagsCount = it.optInt("FLAGS", 3),
                     myTeam = it.optInt("MYTEAM", 0),
                     zoneEnabled = it.optBoolean("ZONE", livesVal == 1),
-                    customStartWeapons = it.optBoolean("CUSTOMW", livesVal != 1)
+                    customStartWeapons = it.optBoolean("CUSTOMW", livesVal != 1),
+                    cargoSpawnEnabled = it.optBoolean("CARGO", true)
                 )
             } ?: MatchConfig()
 
@@ -118,7 +120,7 @@ class PrefStorage(context: Context) {
                 put("vol", st.volume.toDouble()); put("soundOn", st.soundOn)
                 put("sens", st.sens.toDouble()); put("fov", st.fov.toDouble())
                 put("bs", st.btnScale.toDouble()); put("bo", st.btnOpacity.toDouble())
-                put("aa", st.aimAssist); put("drs", st.autoDrs)
+                put("aa", st.aimAssist); put("drs", st.autoDrs); put("ht", st.hideTutorial)
             })
             root.put("cfg", JSONObject().apply {
                 put("col", cfg.color); put("hc", cfg.hatColor); put("w0", cfg.startWeapon)
@@ -140,6 +142,7 @@ class PrefStorage(context: Context) {
                 put("NTEAMS", m.numTeams); put("teamSizes", JSONArray(m.teamSizes))
                 put("TMODE", m.teamRule); put("FLAGS", m.flagsCount); put("MYTEAM", m.myTeam)
                 put("ZONE", m.zoneEnabled); put("CUSTOMW", m.customStartWeapons)
+                put("CARGO", m.cargoSpawnEnabled)
             })
             prefs.edit().putString("state_json", root.toString()).apply()
         } catch (_: Exception) {

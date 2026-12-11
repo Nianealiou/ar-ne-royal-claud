@@ -51,6 +51,8 @@ class GlesRenderer(
 
     private var lobbyPose: ActorPose? = null
     private var lobbyCharLoaded = -1
+    private val fighterPoses = HashMap<Int, ActorPose>()
+    private val poseCharIndex = HashMap<Int, Int>()
     private var lastTimeNs = System.nanoTime()
 
     // Procedural meshes
@@ -117,6 +119,10 @@ class GlesRenderer(
 
         val aspect = width.toFloat() / height.toFloat()
         if (snap.isLobby) {
+            if (fighterPoses.isNotEmpty()) {
+                fighterPoses.clear()
+                poseCharIndex.clear()
+            }
             renderLobbyShowcase(snap, dt, aspect, skyRgb, topRgb, grRgb, fogRgb, sunArr)
         } else {
             renderWorldMatch(snap, dt, aspect, skyRgb, topRgb, grRgb, fogRgb, sunArr)
@@ -147,13 +153,23 @@ class GlesRenderer(
             viewProjMat,
             floatArrayOf(camX, camY, camZ),
             sunArr, skyRgb, grRgb, fogRgb,
-            40f, 140f, false
+            40f, 140f, false,
+            timeSec = snap.timeSec
         )
 
-        // Lobby pedestal
-        Mat4Util.composeTRS(0f, -0.15f, 0f, 0f, 0f, 0f, 1f, 1.4f, 0.3f, 1.4f, modelMat)
-        meshRenderer.drawSimpleMesh(closedCylMesh, modelMat, floatArrayOf(0.16f, 0.10f, 0.40f, 1f))
-        Mat4Util.composeTRS(0f, 0.015f, 0f, 0f, 0f, 0f, 1f, 1.35f, 1f, 1.35f, modelMat)
+        // Rotating lobby pedestal + spokes + neon ring
+        val pedSpin = snap.timeSec * 0.45f
+        val qPed = Quat().setFromAxisAngle(0f, 1f, 0f, pedSpin)
+        Mat4Util.composeTRS(0f, -0.15f, 0f, qPed.x, qPed.y, qPed.z, qPed.w, 1.45f, 0.3f, 1.45f, modelMat)
+        meshRenderer.drawSimpleMesh(closedCylMesh, modelMat, floatArrayOf(0.14f, 0.10f, 0.38f, 1f))
+        Mat4Util.composeTRS(0f, -0.02f, 0f, qPed.x, qPed.y, qPed.z, qPed.w, 1.12f, 0.08f, 1.12f, modelMat)
+        meshRenderer.drawSimpleMesh(closedCylMesh, modelMat, floatArrayOf(0.20f, 0.16f, 0.48f, 1f))
+        for (i in 0 until 4) {
+            val qSpoke = Quat().setFromAxisAngle(0f, 1f, 0f, pedSpin + i * (PI.toFloat() * 0.5f))
+            Mat4Util.composeTRS(0f, 0.01f, 0f, qSpoke.x, qSpoke.y, qSpoke.z, qSpoke.w, 2.55f, 0.025f, 0.06f, modelMat)
+            meshRenderer.drawSimpleMesh(boxMesh, modelMat, floatArrayOf(0.22f, 0.88f, 1f, 1f), floatArrayOf(0.08f, 0.38f, 0.52f))
+        }
+        Mat4Util.composeTRS(0f, 0.018f, 0f, qPed.x, qPed.y, qPed.z, qPed.w, 1.38f, 1f, 1.38f, modelMat)
         meshRenderer.drawSimpleMesh(ringMesh, modelMat, floatArrayOf(0.21f, 0.88f, 1f, 1f), floatArrayOf(0.1f, 0.45f, 0.6f), doubleSided = true)
 
         // Draw character on pedestal
@@ -166,14 +182,14 @@ class GlesRenderer(
             }
             val pose = lobbyPose!!
             val charRoot = FloatArray(16)
-            Mat4Util.composeTRS(0f, 0f, 0f, 0f, 0f, 0f, 1f, 1f, 1f, 1f, charRoot)
+            Mat4Util.composeTRS(0f, 0f, 0f, qPed.x, qPed.y, qPed.z, qPed.w, 1f, 1f, 1f, charRoot)
             val wInfo = GameCatalog.WEAPON_MODELS[snap.lobbyWeaponId]
             val hold = wInfo?.hold ?: if (snap.lobbyWeaponId in 14..15) "melee" else "rifle"
             val showDual = snap.lobbyDualPistol && hold == "pistol"
             pose.update(
                 dt,
                 PoseInput(
-                    yaw = 0f,
+                    yaw = pedSpin,
                     pitch = 0f,
                     mode = "lobby",
                     holdType = hold,
@@ -231,14 +247,15 @@ class GlesRenderer(
             viewProjMat,
             floatArrayOf(snap.camPos.x, snap.camPos.y, snap.camPos.z),
             sunArr, skyRgb, grRgb, horizonFogRgb,
-            snap.drawDistance * 0.55f, snap.drawDistance * 1.18f, true
+            snap.drawDistance * 0.55f, snap.drawDistance * 1.18f, true,
+            timeSec = snap.timeSec
         )
 
         // Extended horizon ground disc
         Mat4Util.composeTRS(0f, -0.35f, 0f, 0f, 0f, 0f, 1f, 560f, 0.2f, 560f, modelMat)
         meshRenderer.drawSimpleMesh(closedCylMesh, modelMat, floatArrayOf(grRgb[0], grRgb[1], grRgb[2], 1f))
 
-        // Map geometry
+        // Map geometry (includes animated translucent water pass)
         loadedMapModel?.let { mapM ->
             Mat4Util.identity(tmpM1)
             meshRenderer.drawModel(mapM, tmpM1)
@@ -292,16 +309,18 @@ class GlesRenderer(
         for (f in snap.fighters) {
             if (f.id == snap.localPlayerId && !snap.isThirdPerson && f.mode == "normal" && f.alive) continue
             val cm = getOrLoadChar(f.charIndex) ?: continue
-            if (f.pose == null) {
-                f.pose = ActorPose(cm, animLibrary, GameCatalog.CHAR_MODELS[f.charIndex].isFemale)
+            var pose = fighterPoses[f.id]
+            if (pose == null || poseCharIndex[f.id] != f.charIndex) {
+                pose = ActorPose(cm, animLibrary, GameCatalog.CHAR_MODELS[f.charIndex].isFemale)
+                fighterPoses[f.id] = pose
+                poseCharIndex[f.id] = f.charIndex
             }
-            val pose = f.pose!!
             val rq = Quat().setFromAxisAngle(0f, 1f, 0f, f.yaw + PI.toFloat())
             Mat4Util.composeTRS(f.pos.x, f.pos.y, f.pos.z, rq.x, rq.y, rq.z, rq.w, 1f, 1f, 1f, tmpM1)
-            val wStat = f.activeWeaponStat()
-            val wModel = wStat?.let { GameCatalog.WEAPON_MODELS[it.id] }
-            val holdStr = wModel?.hold ?: if (wStat?.isMelee == true) "melee" else "rifle"
-            val isDual = f.dualId > 0 && wStat != null && wStat.id == f.dualId && holdStr == "pistol"
+            val wId = f.activeWeaponId
+            val wModel = if (wId >= 0) GameCatalog.WEAPON_MODELS[wId] else null
+            val holdStr = wModel?.hold ?: if (f.activeWeaponIsMelee) "melee" else "rifle"
+            val isDual = f.dualId > 0 && wId == f.dualId && holdStr == "pistol"
             val isDodging = f.dodgeActiveT > 0f && f.alive
             val dodgeTilt = if (isDodging) sin(f.dodgeOscT) * f.dodgeDir * 0.34f else 0f
             pose.update(
@@ -315,7 +334,7 @@ class GlesRenderer(
                     vy = f.vel.y,
                     sprint = f.sprint,
                     ads = f.ads > 0.5f,
-                    reloadFrac = if (f.reloadT >= 0f) f.reloadT / f.reloadMax else -1f,
+                    reloadFrac = f.reloadFrac,
                     mode = if (!f.alive) "dead" else if (f.mode == "normal" && f.jet) "jet" else f.mode,
                     dive = f.dive,
                     jet = f.jet,
@@ -323,7 +342,9 @@ class GlesRenderer(
                     holdType = holdStr,
                     isDualPistol = isDual,
                     timeSec = snap.timeSec,
-                    dodgeTilt = dodgeTilt
+                    dodgeTilt = dodgeTilt,
+                    deadTimeSec = f.deadT,
+                    meleeSwing = f.meleeSwingT
                 ),
                 tmpM1
             )
@@ -340,8 +361,10 @@ class GlesRenderer(
             meshRenderer.clearLookUniforms()
 
             if (f.alive) {
-                pose.getBoneWorldMatrix("Wrist.R")?.let { wristM ->
-                    wStat?.let { drawEquippedWeaponInHand(it.id, wristM, isLeftHand = false) }
+                if (wId >= 0) {
+                    pose.getBoneWorldMatrix("Wrist.R")?.let { wristM ->
+                        drawEquippedWeaponInHand(wId, wristM, isLeftHand = false)
+                    }
                 }
                 if (isDual) {
                     pose.getBoneWorldMatrix("Wrist.L")?.let { wristLM ->
@@ -369,7 +392,7 @@ class GlesRenderer(
         // FPS Viewmodel second depth-cleared pass
         if (!snap.isThirdPerson && !snap.isScopeActive) {
             val localP = snap.fighters.firstOrNull { it.id == snap.localPlayerId }
-            if (localP != null && localP.alive && localP.mode == "normal") {
+            if (localP != null && localP.alive && localP.mode == "normal" && snap.fpsWeaponId >= 0) {
                 renderFpsViewModel(snap, localP, aspect, sunArr, skyRgb, grRgb, fogRgb)
             }
         }
@@ -454,12 +477,70 @@ class GlesRenderer(
             meshRenderer.drawSimpleMesh(cylMesh, modelMat, floatArrayOf(rgb[0], rgb[1], rgb[2], alpha), floatArrayOf(rgb[0], rgb[1], rgb[2]), doubleSided = true)
         }
 
-        // Grenade Clouds (Smoke / Gas / Fire)
+        // 5 Distinct Grenade VFX Clouds (0=Explosive, 1=Smoke, 2=Toxic Gas, 3=Shield Dome, 4=Incendiary Fire)
         for (cl in snap.clouds) {
-            val rgb = hexToRgb(GameCatalog.GRENADES.getOrElse(cl.typeId) { GameCatalog.GRENADES[1] }.colorHex)
-            val alpha = ((cl.life / cl.maxLife) * if (cl.typeId == 1) 0.72f else 0.35f).coerceIn(0.08f, 0.8f)
-            Mat4Util.composeTRS(cl.pos.x, cl.pos.y + cl.radius * 0.3f, cl.pos.z, 0f, 0f, 0f, 1f, cl.radius, cl.radius * 0.75f, cl.radius, modelMat)
-            meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(rgb[0], rgb[1], rgb[2], alpha), floatArrayOf(rgb[0] * 0.25f, rgb[1] * 0.25f, rgb[2] * 0.25f), doubleSided = true)
+            val lifeFrac = (cl.life / cl.maxLife).coerceIn(0f, 1f)
+            val ageFrac = 1f - lifeFrac
+            when (cl.typeId) {
+                0 -> { // Explosive fireball + expanding shockwave ring
+                    val waveR = cl.radius * (0.25f + ageFrac * 0.95f)
+                    Mat4Util.composeTRS(cl.pos.x, cl.pos.y + 0.12f, cl.pos.z, 0f, 0f, 0f, 1f, waveR, 1f, waveR, modelMat)
+                    meshRenderer.drawSimpleMesh(ringMesh, modelMat, floatArrayOf(1f, 0.65f, 0.18f, lifeFrac * 0.92f), floatArrayOf(1f, 0.45f, 0.08f), doubleSided = true)
+                    val coreR = cl.radius * (0.28f + sin(ageFrac * PI.toFloat()) * 0.55f)
+                    Mat4Util.composeTRS(cl.pos.x, cl.pos.y + coreR * 0.38f, cl.pos.z, 0f, 0f, 0f, 1f, coreR, coreR * 0.85f, coreR, modelMat)
+                    meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(1f, 0.48f, 0.10f, lifeFrac * 0.85f), floatArrayOf(1f, 0.42f, 0.06f), doubleSided = true)
+                    val hotR = coreR * 0.58f
+                    Mat4Util.composeTRS(cl.pos.x, cl.pos.y + hotR * 0.45f, cl.pos.z, 0f, 0f, 0f, 1f, hotR, hotR, hotR, modelMat)
+                    meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(1f, 0.94f, 0.65f, lifeFrac * 0.95f), floatArrayOf(1f, 0.85f, 0.38f), doubleSided = true)
+                }
+                1 -> { // Dense opaque billowing tactical smoke screen
+                    val fade = min(1f, lifeFrac * 2.4f)
+                    val sR = cl.radius * 0.58f
+                    for (k in 0 until 7) {
+                        val a = k * 0.9f + snap.timeSec * 0.18f
+                        val ox = if (k == 0) 0f else cos(a) * cl.radius * 0.42f
+                        val oz = if (k == 0) 0f else sin(a) * cl.radius * 0.42f
+                        val oy = 0.7f + (k % 3) * 0.55f + sin(snap.timeSec * 1.1f + k) * 0.12f
+                        val sc = sR * (if (k == 0) 1.25f else 0.88f)
+                        Mat4Util.composeTRS(cl.pos.x + ox, cl.pos.y + oy, cl.pos.z + oz, 0f, 0f, 0f, 1f, sc, sc * 0.82f, sc, modelMat)
+                        meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(0.76f, 0.80f, 0.84f, fade * 0.88f), floatArrayOf(0.18f, 0.20f, 0.22f), doubleSided = true)
+                    }
+                }
+                2 -> { // Swirling green toxic gas cloud + rising poison bubbles
+                    val fade = min(1f, lifeFrac * 2f)
+                    Mat4Util.composeTRS(cl.pos.x, cl.pos.y + cl.radius * 0.28f, cl.pos.z, 0f, 0f, 0f, 1f, cl.radius, cl.radius * 0.55f, cl.radius, modelMat)
+                    meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(0.28f, 0.88f, 0.24f, fade * 0.36f), floatArrayOf(0.12f, 0.55f, 0.10f), doubleSided = true)
+                    for (k in 0 until 6) {
+                        val a = k * 1.047f + snap.timeSec * 1.2f
+                        val r = cl.radius * 0.52f
+                        val oy = 0.4f + ((snap.timeSec * 0.8f + k * 0.31f) % 1.4f) * 1.1f
+                        Mat4Util.composeTRS(cl.pos.x + cos(a) * r, cl.pos.y + oy, cl.pos.z + sin(a) * r, 0f, 0f, 0f, 1f, 0.55f, 0.55f, 0.55f, modelMat)
+                        meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(0.55f, 1f, 0.32f, fade * 0.58f), floatArrayOf(0.3f, 0.85f, 0.15f), doubleSided = true)
+                    }
+                }
+                3 -> { // Cyan energy Shield dome + pulsing protective ring
+                    val expand = (0.35f + ageFrac * 0.65f).coerceAtMost(1f)
+                    val pulse = 1f + 0.04f * sin(snap.timeSec * 9f)
+                    val dR = cl.radius * expand * pulse
+                    Mat4Util.composeTRS(cl.pos.x, cl.pos.y + 0.08f, cl.pos.z, 0f, 0f, 0f, 1f, dR * 0.85f, 1f, dR * 0.85f, modelMat)
+                    meshRenderer.drawSimpleMesh(ringMesh, modelMat, floatArrayOf(0.22f, 0.90f, 1f, lifeFrac * 0.92f), floatArrayOf(0.15f, 0.75f, 1f), doubleSided = true)
+                    Mat4Util.composeTRS(cl.pos.x, cl.pos.y + 0.4f, cl.pos.z, 0f, 0f, 0f, 1f, dR * 0.55f, dR * 0.52f, dR * 0.55f, modelMat)
+                    meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(0.22f, 0.84f, 1f, lifeFrac * 0.38f), floatArrayOf(0.18f, 0.65f, 1f), doubleSided = true)
+                }
+                else -> { // Incendiary blazing fire ring + flickering rising flames
+                    val fade = min(1f, lifeFrac * 2.2f)
+                    Mat4Util.composeTRS(cl.pos.x, cl.pos.y + 0.06f, cl.pos.z, 0f, 0f, 0f, 1f, cl.radius * 0.92f, 1f, cl.radius * 0.92f, modelMat)
+                    meshRenderer.drawSimpleMesh(ringMesh, modelMat, floatArrayOf(1f, 0.35f, 0.08f, fade * 0.85f), floatArrayOf(1f, 0.28f, 0.04f), doubleSided = true)
+                    for (k in 0 until 9) {
+                        val a = k * 0.698f + sin(snap.timeSec * 2.1f + k) * 0.15f
+                        val dist = if (k == 0) 0f else cl.radius * (0.42f + (k % 2) * 0.25f)
+                        val flick = 0.8f + 0.55f * abs(sin(snap.timeSec * 9.5f + k * 1.7f))
+                        val qF = Quat().setFromAxisAngle(0f, 1f, 0f, snap.timeSec * 3f + k)
+                        Mat4Util.composeTRS(cl.pos.x + cos(a) * dist, cl.pos.y + 0.55f * flick, cl.pos.z + sin(a) * dist, qF.x, qF.y, qF.z, qF.w, 0.42f, 1.15f * flick, 0.42f, modelMat)
+                        meshRenderer.drawSimpleMesh(boxMesh, modelMat, floatArrayOf(1f, 0.46f + (k % 2) * 0.24f, 0.08f, fade * 0.82f), floatArrayOf(1f, 0.42f, 0.05f))
+                    }
+                }
+            }
         }
 
         // Particles
@@ -566,14 +647,15 @@ class GlesRenderer(
 
     private fun renderFpsViewModel(
         snap: RenderSceneSnapshot,
-        p: com.example.game.Fighter,
+        p: com.example.game.RenderFighterSnap,
         aspect: Float,
         sunArr: FloatArray,
         skyRgb: FloatArray,
         grRgb: FloatArray,
         fogRgb: FloatArray
     ) {
-        val wStat = p.activeWeaponStat() ?: return
+        val weaponId = snap.fpsWeaponId
+        val isMelee = snap.fpsWeaponIsMelee
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
         Mat4Util.perspective(58f, aspect, 0.01f, 5f, projMat)
         Mat4Util.identity(viewMat)
@@ -583,25 +665,46 @@ class GlesRenderer(
             viewProjMat,
             floatArrayOf(0f, 0f, 0f),
             sunArr, skyRgb, grRgb, fogRgb,
-            20f, 100f, false
+            20f, 100f, false,
+            timeSec = snap.timeSec
         )
 
         val bobX = sin(snap.fpsBobPhase) * 0.012f * (1f - snap.fpsAdsFrac * 0.85f)
         val bobY = abs(cos(snap.fpsBobPhase)) * -0.012f * (1f - snap.fpsAdsFrac * 0.85f)
         val relDip = if (snap.fpsReloadFrac >= 0f) -sin(snap.fpsReloadFrac * PI.toFloat()) * 0.16f else 0f
-        val wmOpt = GameCatalog.WEAPON_MODELS[wStat.id]
+        val wmOpt = GameCatalog.WEAPON_MODELS[weaponId]
         val adsTargetY = if (wmOpt != null) -(wmOpt.topY * wmOpt.scaleFactor) + 0.012f else -0.14f
-        val baseX = lerpF(if (wStat.isMelee) 0.26f else 0.18f, 0.0f, snap.fpsAdsFrac) + bobX
-        val baseY = lerpF(-0.19f, adsTargetY, snap.fpsAdsFrac) + bobY + relDip
-        val baseZ = lerpF(-0.42f, -0.28f, snap.fpsAdsFrac) + snap.fpsRecoil * 0.045f
 
-        val pitchKick = snap.fpsRecoil * 0.14f - snap.fpsMeleeSwing * 0.85f
-        val qPitch = Quat().setFromAxisAngle(1f, 0f, 0f, pitchKick)
+        val slashProg = snap.fpsMeleeSwing.coerceIn(0f, 1f)
+        val slashArc = sin(slashProg * PI.toFloat())
+        val slashSweepX = if (isMelee) -slashArc * 0.28f else 0f
+        val slashSweepY = if (isMelee) -slashArc * 0.06f + slashProg * 0.04f else 0f
+        val slashLungeZ = if (isMelee) -slashArc * 0.14f else 0f
 
-        if (wStat.isMelee) {
-            Mat4Util.composeTRS(baseX, baseY, baseZ, qPitch.x, qPitch.y, qPitch.z, qPitch.w, 1f, 1f, 1f, tmpM1)
-            drawMeleeMesh(wStat.id, tmpM1)
+        val baseX = lerpF(if (isMelee) 0.22f else 0.18f, 0.0f, snap.fpsAdsFrac) + bobX + slashSweepX
+        val baseY = lerpF(if (isMelee) -0.15f else -0.19f, adsTargetY, snap.fpsAdsFrac) + bobY + relDip + slashSweepY
+        val baseZ = lerpF(if (isMelee) -0.34f else -0.42f, -0.28f, snap.fpsAdsFrac) + snap.fpsRecoil * 0.045f + slashLungeZ
+
+        val slRgb = hexToRgb(p.look.top ?: p.color)
+        val skinRgb = hexToRgb(p.look.skin ?: 0xD29A74)
+
+        if (isMelee) {
+            val slashYaw = 0.28f + slashArc * 1.15f
+            val slashPitch = -0.32f - slashArc * 0.72f
+            val slashRoll = -0.22f + slashArc * 0.92f
+            val qMeleeHand = Quat().setFromEulerYXZ(slashYaw, slashPitch, slashRoll)
+            Mat4Util.composeTRS(baseX, baseY, baseZ, qMeleeHand.x, qMeleeHand.y, qMeleeHand.z, qMeleeHand.w, 1f, 1f, 1f, tmpM1)
+            drawMeleeMesh(weaponId, tmpM1)
+
+            // Visible animated slashing forearm, wrist & gripping fingers in FPS
+            val armQ = Quat().setFromEulerYXZ(slashYaw + 0.55f, slashPitch - 0.15f, slashRoll * 0.6f)
+            Mat4Util.composeTRS(baseX + 0.08f, baseY - 0.11f, baseZ + 0.20f, armQ.x, armQ.y, armQ.z, armQ.w, 0.085f, 0.085f, 0.42f, tmpM1)
+            meshRenderer.drawSimpleMesh(boxMesh, tmpM1, floatArrayOf(slRgb[0], slRgb[1], slRgb[2], 1f))
+            Mat4Util.composeTRS(baseX + 0.01f, baseY - 0.02f, baseZ + 0.02f, qMeleeHand.x, qMeleeHand.y, qMeleeHand.z, qMeleeHand.w, 0.072f, 0.068f, 0.105f, tmpM1)
+            meshRenderer.drawSimpleMesh(boxMesh, tmpM1, floatArrayOf(skinRgb[0], skinRgb[1], skinRgb[2], 1f))
         } else {
+            val pitchKick = snap.fpsRecoil * 0.14f
+            val qPitch = Quat().setFromAxisAngle(1f, 0f, 0f, pitchKick)
             val wm = wmOpt
             val glb = wm?.let { getOrLoadWeapon(it.id) }
             if (wm != null && glb != null) {
@@ -616,16 +719,14 @@ class GlesRenderer(
                     meshRenderer.drawModel(glb, tmpM1)
                 }
             }
-        }
 
-        // Right sleeve/forearm visual
-        val slRgb = hexToRgb(p.look.top ?: p.color)
-        val armQ = Quat().setFromEulerYXZ(0.85f, -0.25f, 0f)
-        Mat4Util.composeTRS(baseX + 0.08f, baseY - 0.14f, baseZ + 0.22f, armQ.x, armQ.y, armQ.z, armQ.w, 0.085f, 0.085f, 0.42f, tmpM1)
-        meshRenderer.drawSimpleMesh(boxMesh, tmpM1, floatArrayOf(slRgb[0], slRgb[1], slRgb[2], 1f))
-        val gloveQ = Quat().copy(armQ)
-        Mat4Util.composeTRS(baseX + 0.01f, baseY - 0.04f, baseZ + 0.03f, gloveQ.x, gloveQ.y, gloveQ.z, gloveQ.w, 0.07f, 0.06f, 0.10f, tmpM1)
-        meshRenderer.drawSimpleMesh(boxMesh, tmpM1, floatArrayOf(0.16f, 0.16f, 0.18f, 1f))
+            // Right sleeve/forearm visual
+            val armQ = Quat().setFromEulerYXZ(0.85f, -0.25f, 0f)
+            Mat4Util.composeTRS(baseX + 0.08f, baseY - 0.14f, baseZ + 0.22f, armQ.x, armQ.y, armQ.z, armQ.w, 0.085f, 0.085f, 0.42f, tmpM1)
+            meshRenderer.drawSimpleMesh(boxMesh, tmpM1, floatArrayOf(slRgb[0], slRgb[1], slRgb[2], 1f))
+            Mat4Util.composeTRS(baseX + 0.01f, baseY - 0.04f, baseZ + 0.03f, armQ.x, armQ.y, armQ.z, armQ.w, 0.07f, 0.06f, 0.10f, tmpM1)
+            meshRenderer.drawSimpleMesh(boxMesh, tmpM1, floatArrayOf(0.16f, 0.16f, 0.18f, 1f))
+        }
 
         // Muzzle flash
         if (snap.fpsFlash) {
@@ -647,7 +748,7 @@ class GlesRenderer(
         val attachMat = FloatArray(16)
         ActorPose.computeHandAttachMatrix(wristMatrix, isLeftHand, attachMat)
         if (weaponId == 14 || weaponId == 15) {
-            val qMelee = Quat(-0.7071068f, 0f, 0f, 0.7071068f) // Point blade forward out of thumb side in knifeIdle
+            val qMelee = Quat(-0.7071068f, 0f, 0f, 0.7071068f) // Point blade forward out of thumb side
             Mat4Util.composeTRS(0f, 0f, 0f, qMelee.x, qMelee.y, qMelee.z, qMelee.w, 1f, 1f, 1f, tmpM2)
             Mat4Util.mul(modelMat, 0, attachMat, 0, tmpM2, 0)
             drawMeleeMesh(weaponId, modelMat)
@@ -668,27 +769,38 @@ class GlesRenderer(
     }
 
     private fun drawMeleeMesh(weaponId: Int, baseMat: FloatArray) {
-        val steel = floatArrayOf(0.78f, 0.81f, 0.85f, 1f)
-        val dark = floatArrayOf(0.18f, 0.19f, 0.20f, 1f)
-        val wood = floatArrayOf(0.42f, 0.27f, 0.14f, 1f)
+        val steel = floatArrayOf(0.84f, 0.88f, 0.94f, 1f)
+        val edgeGlow = floatArrayOf(0.18f, 0.20f, 0.24f)
+        val dark = floatArrayOf(0.16f, 0.17f, 0.20f, 1f)
+        val wood = floatArrayOf(0.46f, 0.28f, 0.14f, 1f)
         if (weaponId == 15) {
-            Mat4Util.composeTRS(0f, 0f, -0.2f, 0f, 0f, 0f, 1f, 0.036f, 0.036f, 0.5f, tmpM2)
+            Mat4Util.composeTRS(0f, 0f, -0.22f, 0f, 0f, 0f, 1f, 0.04f, 0.04f, 0.56f, tmpM2)
             Mat4Util.mul(modelMat, 0, baseMat, 0, tmpM2, 0)
             meshRenderer.drawSimpleMesh(boxMesh, modelMat, wood)
-            Mat4Util.composeTRS(0f, 0.04f, -0.42f, 0f, 0f, 0f, 1f, 0.03f, 0.16f, 0.2f, tmpM2)
+            Mat4Util.composeTRS(0f, 0.05f, -0.46f, 0f, 0f, 0f, 1f, 0.032f, 0.19f, 0.23f, tmpM2)
             Mat4Util.mul(modelMat, 0, baseMat, 0, tmpM2, 0)
-            meshRenderer.drawSimpleMesh(boxMesh, modelMat, steel)
+            meshRenderer.drawSimpleMesh(boxMesh, modelMat, steel, edgeGlow)
         } else {
-            Mat4Util.composeTRS(0f, 0f, 0f, 0f, 0f, 0f, 1f, 0.035f, 0.035f, 0.12f, tmpM2)
+            // Grip
+            Mat4Util.composeTRS(0f, 0f, 0f, 0f, 0f, 0f, 1f, 0.036f, 0.038f, 0.13f, tmpM2)
             Mat4Util.mul(modelMat, 0, baseMat, 0, tmpM2, 0)
             meshRenderer.drawSimpleMesh(boxMesh, modelMat, dark)
-            Mat4Util.composeTRS(0f, 0f, -0.19f, 0f, 0f, 0f, 1f, 0.016f, 0.04f, 0.24f, tmpM2)
+            // Crossguard
+            Mat4Util.composeTRS(0f, 0.004f, -0.07f, 0f, 0f, 0f, 1f, 0.034f, 0.075f, 0.018f, tmpM2)
             Mat4Util.mul(modelMat, 0, baseMat, 0, tmpM2, 0)
-            meshRenderer.drawSimpleMesh(boxMesh, modelMat, steel)
+            meshRenderer.drawSimpleMesh(boxMesh, modelMat, floatArrayOf(0.32f, 0.35f, 0.40f, 1f))
+            // Tactical steel blade
+            Mat4Util.composeTRS(0f, 0.008f, -0.21f, 0f, 0f, 0f, 1f, 0.014f, 0.048f, 0.27f, tmpM2)
+            Mat4Util.mul(modelMat, 0, baseMat, 0, tmpM2, 0)
+            meshRenderer.drawSimpleMesh(boxMesh, modelMat, steel, edgeGlow)
+            // Blade tip accent
+            Mat4Util.composeTRS(0f, 0.008f, -0.355f, 0f, 0f, 0f, 1f, 0.011f, 0.032f, 0.05f, tmpM2)
+            Mat4Util.mul(modelMat, 0, baseMat, 0, tmpM2, 0)
+            meshRenderer.drawSimpleMesh(boxMesh, modelMat, steel, edgeGlow)
         }
     }
 
-    private fun drawCargoBayInterior(plane: com.example.game.CargoPlaneState, pq: Quat) {
+    private fun drawCargoBayInterior(plane: com.example.game.RenderPlaneSnap, pq: Quat) {
         val c = cos(plane.yaw)
         val s = sin(plane.yaw)
         val qPitch = Quat()

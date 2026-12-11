@@ -70,6 +70,8 @@ object GlesShaders {
         uniform mat4 uViewProj;
         uniform int uSkinned;
         uniform mat4 uBones[64];
+        uniform float uTime;
+        uniform int uIsWater;
 
         out vec3 vWorldPos;
         out vec3 vNorm;
@@ -94,6 +96,11 @@ object GlesShaders {
                 }
             }
             vec4 worldPos = uModel * localPos;
+            if (uIsWater == 1) {
+                float w1 = sin(worldPos.x * 0.85 + uTime * 2.2) * cos(worldPos.z * 0.90 - uTime * 1.7);
+                float w2 = sin((worldPos.x + worldPos.z) * 1.65 - uTime * 3.1);
+                worldPos.y += w1 * 0.045 + w2 * 0.018;
+            }
             vWorldPos = worldPos.xyz;
             vNorm = normalize(mat3(uModel) * localNorm);
             vUv = aUv;
@@ -122,6 +129,8 @@ object GlesShaders {
         uniform float uFogNear;
         uniform float uFogFar;
         uniform float uUseFog;
+        uniform float uTime;
+        uniform int uIsWater;
 
         // Character customization look uniforms
         uniform int uLookMode; // 0=none, 1=skin, 2=hair, 3=cloth
@@ -143,7 +152,7 @@ object GlesShaders {
         void main() {
             vec4 tex = uHasTex == 1 ? texture(uTex, vUv) : vec4(1.0);
             vec4 col = uBaseColor * tex * vColor;
-            if (col.a < 0.02) discard;
+            if (uIsWater == 0 && col.a < 0.02) discard;
 
             if (uLookMode > 0) {
                 float lum = dot(col.rgb, vec3(0.299, 0.587, 0.114));
@@ -174,11 +183,39 @@ object GlesShaders {
 
             vec3 n = normalize(vNorm);
             if (!gl_FrontFacing) n = -n;
-            float ndl = max(dot(n, normalize(uSunDir)), 0.0);
-            float hemi = n.y * 0.5 + 0.5;
-            vec3 ambient = mix(uGroundColor, uSkyColor, hemi) * 0.72;
-            vec3 sunLight = vec3(1.0, 0.96, 0.88) * ndl * 0.95;
-            vec3 lit = col.rgb * (ambient + sunLight) + uEmissive;
+            vec3 sunN = normalize(uSunDir);
+            vec3 lit;
+            float outAlpha = col.a;
+
+            if (uIsWater == 1) {
+                vec2 p = vWorldPos.xz;
+                float r1 = sin(p.x * 2.1 + uTime * 2.6) * cos(p.y * 1.9 - uTime * 2.1);
+                float r2 = cos(p.x * 3.4 - p.y * 2.7 + uTime * 3.5);
+                vec3 wn = normalize(vec3(
+                    cos(p.x * 2.1 + uTime * 2.6) * 0.22 + sin(p.x * 3.4 - uTime * 3.5) * 0.12,
+                    1.0,
+                    -sin(p.y * 1.9 - uTime * 2.1) * 0.22 + cos(p.y * 2.7 + uTime * 3.5) * 0.12
+                ));
+                vec3 viewDir = normalize(uCamPos - vWorldPos);
+                float fresnel = pow(1.0 - max(dot(viewDir, wn), 0.0), 3.0);
+                vec3 deepWater = mix(vec3(0.05, 0.24, 0.36), col.rgb * 0.65, 0.35);
+                vec3 shallowWater = vec3(0.12, 0.52, 0.64);
+                vec3 waterBase = mix(deepWater, shallowWater, clamp(r1 * 0.5 + 0.5, 0.0, 1.0));
+                vec3 skyRefl = mix(uSkyColor * 0.85, vec3(0.72, 0.90, 1.0), 0.35);
+                vec3 halfDir = normalize(sunN + viewDir);
+                float spec = pow(max(dot(wn, halfDir), 0.0), 96.0);
+                float foam = smoothstep(0.55, 0.95, r1 * 0.55 + r2 * 0.45);
+                lit = mix(waterBase, skyRefl, clamp(fresnel * 0.78 + 0.12, 0.0, 0.9));
+                lit += vec3(1.0, 0.97, 0.88) * spec * 1.45;
+                lit += vec3(0.86, 0.96, 1.0) * foam * 0.22;
+                outAlpha = clamp(mix(0.64, 0.90, fresnel) + foam * 0.08, 0.60, 0.94);
+            } else {
+                float ndl = max(dot(n, sunN), 0.0);
+                float hemi = n.y * 0.5 + 0.5;
+                vec3 ambient = mix(uGroundColor, uSkyColor, hemi) * 0.72;
+                vec3 sunLight = vec3(1.0, 0.96, 0.88) * ndl * 0.95;
+                lit = col.rgb * (ambient + sunLight) + uEmissive;
+            }
 
             // Simple ACES-like tone mapping + gamma
             lit = lit / (lit + vec3(0.55));
@@ -189,7 +226,7 @@ object GlesShaders {
                 float f = clamp((d - uFogNear) / max(1.0, uFogFar - uFogNear), 0.0, 1.0);
                 lit = mix(lit, uFogColor, f);
             }
-            fragColor = vec4(lit, col.a);
+            fragColor = vec4(lit, outAlpha);
         }
     """.trimIndent()
 

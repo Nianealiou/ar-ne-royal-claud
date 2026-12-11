@@ -27,7 +27,10 @@ data class PlayerInputState(
     @Volatile var grenadeReleaseEdge: Boolean = false,
     @Volatile var slotRequest: Int = -1,
     @Volatile var dropSlotRequest: Int = -1,
-    @Volatile var cycleNadeEdge: Boolean = false
+    @Volatile var cycleNadeEdge: Boolean = false,
+    @Volatile var adsToggleEdge: Boolean = false,
+    @Volatile var respawnEdge: Boolean = false,
+    @Volatile var selectNadeTypeRequest: Int = -1
 ) {
     private val lookLock = Any()
     private var lookDeltaYawDp: Float = 0f
@@ -104,10 +107,15 @@ class GameSimulation(
     val plane = CargoPlaneState()
     val input = PlayerInputState()
 
+    private val snapLock = Any()
     private val camPos = Vec3(0f, 2f, 5f)
     private var camYaw = 0f
     private var camPitch = 0f
     private var camFov = 75f
+    private var tpsSmoothedDist = 2.65f
+    private var tpsSmoothedEyeY = 1.52f
+    private var tpsEyeInit = false
+    private var lastCountdownBeepSec = -1
     private var hitmarkerTimer = 0f
     private var headshotBannerTimer = 0f
     private var killBannerText: String? = null
@@ -177,27 +185,37 @@ class GameSimulation(
         val mapModel = glbLoader.load("maps/${mapDef.key}.glb")
         val tris = glbLoader.extractWorldTriangles(mapModel)
         val col = WorldCollider.loadFromAssets(assets, mapDef.key, tris)
-        world = col
-        BotAiController.bindWorld(col)
-        renderer.loadedMapModel = mapModel
-        renderer.loadedMapIndex = cfg.mapIndex
 
-        onProgress(0.45f, "Préparation du terrain…")
-        setupStormZone(col)
-        spawnChests(col)
-        setupBasesAndFlags(col)
+        synchronized(snapLock) {
+            tpsEyeInit = false
+            tpsSmoothedDist = 2.65f
+            lastCountdownBeepSec = -1
+            input.adsToggleEdge = false
+            input.respawnEdge = false
+            input.selectNadeTypeRequest = -1
+            input.sprintToggle = false
+            world = col
+            BotAiController.bindWorld(col, mapDef.undergroundOnly)
+            renderer.loadedMapModel = mapModel
+            renderer.loadedMapIndex = cfg.mapIndex
 
-        onProgress(0.70f, "Déploiement des combattants…")
-        spawnFighters(col)
+            onProgress(0.45f, "Préparation du terrain…")
+            setupStormZone(col)
+            spawnChests(col, mapDef.undergroundOnly)
+            setupBasesAndFlags(col, mapDef.undergroundOnly)
 
-        val usePlane = !cfg.isRespawn && !isLanMatch
-        if (usePlane) {
-            setupCargoPlane(col)
-            audio.setPlaneLoop(true)
-        } else {
-            plane.active = false
-            audio.setPlaneLoop(false)
-            fighters.forEach { respawnAtArena(it, col) }
+            onProgress(0.70f, "Déploiement des combattants…")
+            spawnFighters(col)
+
+            val usePlane = cfg.effectiveCargo && !isLanMatch
+            if (usePlane) {
+                setupCargoPlane(col)
+                audio.setPlaneLoop(true)
+            } else {
+                plane.active = false
+                audio.setPlaneLoop(false)
+                fighters.forEach { respawnAtArena(it, col, mapDef.undergroundOnly) }
+            }
         }
 
         audio.startAmbient(mapDef.ambientSfx)
@@ -263,24 +281,26 @@ class GameSimulation(
         }
     }
 
-    private fun spawnChests(col: WorldCollider) {
+    private fun spawnChests(col: WorldCollider, undergroundOnly: Boolean) {
         val count = 18
         for (i in 0 until count) {
-            val p = col.randomWalk()
-            val gy = col.groundY(p.x, p.z, p.y + 4f, 16f) ?: p.y
+            val p = if (undergroundOnly) col.randomWalkUnderground() else col.randomWalkSurface()
+            val gy = col.groundY(p.x, p.z, p.y + 1.8f, 5f) ?: p.y
             chests.add(ChestObj(i, Vec3(p.x, gy, p.z), (Math.random() * 6.28).toFloat()))
         }
     }
 
-    private fun setupBasesAndFlags(col: WorldCollider) {
+    private fun setupBasesAndFlags(col: WorldCollider, undergroundOnly: Boolean) {
         if (matchCfg.teamMode != 1) return
         val nT = matchCfg.numTeams.coerceIn(2, 3)
-        val radius = 42f
+        val radius = if (undergroundOnly) 16f else 42f
+        val castStart = if (undergroundOnly) 2.8f else 80f
+        val castDist = if (undergroundOnly) 6f else 120f
         for (t in 0 until nT) {
             val ang = t * (2f * PI.toFloat() / nT)
             val bx = sin(ang) * radius
             val bz = cos(ang) * radius
-            val gy = col.groundY(bx, bz, 80f, 120f) ?: 0f
+            val gy = col.groundY(bx, bz, castStart, castDist) ?: 0f
             bases.add(TeamBaseObj(t, Vec3(bx, gy, bz)))
         }
         val tm = matchCfg.teamRule
@@ -288,9 +308,9 @@ class GameSimulation(
         if (tm == 1 || tm == 2) {
             for (i in 0 until nf) {
                 val ang = i * (2f * PI.toFloat() / nf) + 0.4f
-                val rad = if (nf == 1) 0f else 14f + (i % 2) * 10f
+                val rad = if (nf == 1) 0f else if (undergroundOnly) 6f + (i % 2) * 4f else 14f + (i % 2) * 10f
                 val fx = sin(ang) * rad; val fz = cos(ang) * rad
-                val gy = col.groundY(fx, fz, 80f, 120f) ?: 0f
+                val gy = col.groundY(fx, fz, castStart, castDist) ?: 0f
                 val p = Vec3(fx, gy, fz)
                 flags.add(FlagObj(i, -1, -1, "idle", p.clone(), p.clone()))
             }
@@ -302,7 +322,7 @@ class GameSimulation(
                     val a2 = (k - (nf - 1) * 0.5f) * 0.7f
                     val fx = bp.x + cos(a2) * 2.2f
                     val fz = bp.z + sin(a2) * 2.2f
-                    val gy = col.groundY(fx, fz, 80f, 120f) ?: bp.y
+                    val gy = col.groundY(fx, fz, castStart, castDist) ?: bp.y
                     val p = Vec3(fx, gy, fz)
                     flags.add(FlagObj(id++, t, t, "idle", p.clone(), p.clone()))
                 }
@@ -379,14 +399,14 @@ class GameSimulation(
         f.inv[slotIdx] = WeaponSlot(wId, st.mag, st.mag * (st.mags - 1).coerceAtLeast(1))
     }
 
-    private fun respawnAtArena(f: Fighter, col: WorldCollider) {
+    private fun respawnAtArena(f: Fighter, col: WorldCollider, undergroundOnly: Boolean = GameCatalog.MAPS[matchCfg.mapIndex.coerceIn(0, GameCatalog.MAPS.lastIndex)].undergroundOnly) {
         val base = if (matchCfg.teamMode == 1) bases.firstOrNull { it.team == f.team } else null
         val p = if (base != null) {
             val rx = base.pos.x + randRange(-3f, 3f)
             val rz = base.pos.z + randRange(-3f, 3f)
-            val gy = col.groundY(rx, rz, base.pos.y + 6f, 40f) ?: base.pos.y
+            val gy = col.groundY(rx, rz, base.pos.y + 2.2f, 16f) ?: base.pos.y
             Vec3(rx, gy, rz)
-        } else col.randomWalk()
+        } else if (undergroundOnly) col.randomWalkUnderground() else col.randomWalkSurface()
         f.pos.copy(p)
         f.vel.set(0f, 0f, 0f)
         f.hp = 100f
@@ -395,6 +415,13 @@ class GameSimulation(
         f.mode = "normal"
         f.stance = 0; f.height = 1.75f
         f.ground = true
+        f.airJumpCount = 0
+        f.jetArmed = false
+        f.jet = false
+        f.isZoomLocked = false
+        f.respawnReady = false
+        f.respT = 0f
+        f.deadT = 0f
         f.inv.forEach { sl ->
             if (sl != null) {
                 val st = GameCatalog.WEAPON_STATS[sl.w]
@@ -402,22 +429,33 @@ class GameSimulation(
                 sl.res = st.mag * (st.mags - 1).coerceAtLeast(1)
             }
         }
+        if (f.isPlayer) {
+            tpsEyeInit = false
+            input.sprintToggle = false
+        }
     }
 
-    fun stepFrame(dtRaw: Float) {
+    fun stepFrame(dtRaw: Float) = synchronized(snapLock) {
         val dt = dtRaw.coerceIn(0.001f, 0.05f)
         if (isLobbyPreview) {
             timeSec += dt
             lobbyFirePulse = max(0f, lobbyFirePulse - dt * 4f)
-            return
+            return@synchronized
         }
-        if (!isRunning || isPaused) return
-        val col = world ?: return
+        if (!isRunning || isPaused) return@synchronized
+        val col = world ?: return@synchronized
 
         timeSec += dt
-        if (matchCfg.timeLimitSec > 0 && timeSec >= matchCfg.timeLimitSec && !isEnding) {
-            checkMatchEnd(timeExpired = true)
-            return
+        if (matchCfg.timeLimitSec > 0 && !isEnding) {
+            val remSec = ceil(matchCfg.timeLimitSec - timeSec).toInt().coerceAtLeast(0)
+            if (remSec in 1..10 && remSec != lastCountdownBeepSec) {
+                lastCountdownBeepSec = remSec
+                audio.play("countdown_beep", 0.9f)
+            }
+            if (timeSec >= matchCfg.timeLimitSec) {
+                checkMatchEnd(timeExpired = true)
+                return@synchronized
+            }
         }
 
         // Decay screen VFX
@@ -486,9 +524,23 @@ class GameSimulation(
                     }
                     col.clampBounds(f.pos)
                 }
-                if (matchCfg.isRespawn && f.respT > 0f) {
-                    f.respT -= dt
-                    if (f.respT <= 0f) respawnAtArena(f, col)
+                val canResp = matchCfg.lives == 0 || f.deaths < matchCfg.lives
+                if (matchCfg.isRespawn && canResp) {
+                    if (f.respT > 0f) f.respT = max(0f, f.respT - dt)
+                    if (f.isPlayer) {
+                        if (f.respT <= 0f) {
+                            f.respawnReady = true
+                            if (input.respawnEdge) {
+                                input.respawnEdge = false
+                                f.respawnReady = false
+                                respawnAtArena(f, col)
+                            }
+                        } else {
+                            input.respawnEdge = false
+                        }
+                    } else if (f.respT <= 0f) {
+                        respawnAtArena(f, col)
+                    }
                 }
                 continue
             }
@@ -616,11 +668,30 @@ class GameSimulation(
                 audio.play("item_equip", 0.55f)
             }
         }
+        if (input.selectNadeTypeRequest >= 0) {
+            val reqType = input.selectNadeTypeRequest
+            input.selectNadeTypeRequest = -1
+            val idx = p.nades.indexOf(reqType)
+            if (idx > 0) {
+                p.nades.removeAt(idx)
+                p.nades.add(0, reqType)
+                val nd = GameCatalog.GRENADES.getOrElse(reqType) { GameCatalog.GRENADES[0] }
+                toast("Grenade : ${nd.name}", 1.3f)
+                audio.play("click", 0.45f)
+            }
+        }
         if (input.cycleNadeEdge) {
             input.cycleNadeEdge = false
             if (p.nades.size > 1) {
-                val first = p.nades.removeAt(0)
-                p.nades.add(first)
+                val cur = p.nades[0]
+                val nextDiffIdx = p.nades.indexOfFirst { it != cur }
+                if (nextDiffIdx > 0) {
+                    val picked = p.nades.removeAt(nextDiffIdx)
+                    p.nades.add(0, picked)
+                } else {
+                    val first = p.nades.removeAt(0)
+                    p.nades.add(first)
+                }
                 val nd = GameCatalog.GRENADES.getOrElse(p.nades[0]) { GameCatalog.GRENADES[0] }
                 toast("Grenade : ${nd.name}", 1.3f)
                 audio.play("click", 0.45f)
@@ -682,43 +753,91 @@ class GameSimulation(
             }
         }
 
-        // ADS
+        // ADS Toggle + Zoom Movement Lock
         val sg = p.activeWeaponStat()?.let { GameCatalog.sightConfig(it.id) }
-        val targetAds = if (input.adsHeld && p.reloadT < 0f && !p.sprint && sg?.type != "none") 1f else 0f
+        if (sg?.type == "none") {
+            p.isZoomLocked = false
+        }
+        if (input.adsToggleEdge) {
+            input.adsToggleEdge = false
+            if (sg != null && sg.type != "none") {
+                p.isZoomLocked = !p.isZoomLocked
+                if (p.isZoomLocked) {
+                    input.sprintToggle = false
+                }
+            } else {
+                p.isZoomLocked = false
+            }
+        }
+        val wantAds = (p.isZoomLocked || input.adsHeld) && p.reloadT < 0f && sg?.type != "none"
+        val targetAds = if (wantAds) 1f else 0f
         p.ads = lerpF(p.ads, targetAds, min(1f, dt * (sg?.aimSpeed ?: 9f)))
+        if (wantAds) input.sprintToggle = false
 
-        // Movement & Jetpack
+        // Movement, Sprint & Double-Jump Jetpack
         val fwd = forwardDir(p.yaw, 0f)
         val right = Vec3(cos(p.yaw), 0f, -sin(p.yaw))
-        var wx = fwd.x * -input.moveZ + right.x * input.moveX
-        var wz = fwd.z * -input.moveZ + right.z * input.moveX
+        var wx = if (wantAds) 0f else fwd.x * -input.moveZ + right.x * input.moveX
+        var wz = if (wantAds) 0f else fwd.z * -input.moveZ + right.z * input.moveX
         val wl = hypot(wx, wz)
         if (wl > 1f) { wx /= wl; wz /= wl }
 
-        p.sprint = (input.sprintToggle || -input.moveZ > 0.85f) && p.ads < 0.2f && p.stance == 0 && p.stamina > 0.05f && wl > 0.1f && p.dodgeActiveT <= 0f
-        if (p.sprint) p.stamina = max(0f, p.stamina - dt * 0.16f)
+        // Stamina drains ONLY on explicit Sprint or Dodge (never on normal walking)
+        p.sprint = input.sprintToggle && !wantAds && p.ads < 0.2f && p.stance == 0 && p.stamina > 0.04f && wl > 0.1f && p.dodgeActiveT <= 0f
+        if (p.sprint) {
+            p.stamina = max(0f, p.stamina - dt * 0.16f)
+            if (p.stamina <= 0.02f) {
+                input.sprintToggle = false
+                p.sprint = false
+            }
+        }
 
         val moveSpeed = when {
+            wantAds -> 0f
             p.stance == 2 -> 1.6f
             p.stance == 1 -> 2.7f
-            p.ads > 0.5f -> 2.8f
-            p.sprint -> 7.4f
+            p.sprint -> 7.6f
             else -> 4.9f
         }
         var targetVx = wx * moveSpeed
         var targetVz = wz * moveSpeed
-        if (p.dodgeActiveT > 0f) {
+        if (p.dodgeActiveT > 0f && !wantAds) {
             val dashSign = sin(p.dodgeOscT) * p.dodgeDir
             targetVx = wx * (moveSpeed * 0.5f) + right.x * (dashSign * 11.5f)
             targetVz = wz * (moveSpeed * 0.5f) + right.z * (dashSign * 11.5f)
         }
 
-        if (input.jetHeld && !p.jetEmptyLock && p.jetFuel > 0.02f) {
+        val jmp = input.jumpEdge
+        input.jumpEdge = false
+        var groundJumpReq = false
+        if (jmp) {
+            if (p.ground || p.airT < 0.14f) {
+                if (p.stance == 0) {
+                    groundJumpReq = true
+                    p.airJumpCount = 1
+                    p.jetArmed = false
+                    p.jet = false
+                }
+            } else {
+                if (p.airJumpCount == 0) {
+                    p.airJumpCount = 1
+                    p.vel.y = 6.8f
+                    p.jetArmed = false
+                    audio.play("jump", 0.55f)
+                } else if (!p.jetEmptyLock && p.jetFuel > 0.02f) {
+                    p.airJumpCount = 2
+                    p.jetArmed = true
+                }
+            }
+        }
+
+        if (input.jetHeld && p.jetArmed && !p.ground && !p.jetEmptyLock && p.jetFuel > 0.02f) {
             p.jet = true
             p.jetFuel = max(0f, p.jetFuel - dt * 0.34f)
             if (p.jetFuel <= 0.02f) {
                 p.jetFuel = 0f
                 p.jet = false
+                p.jetArmed = false
                 p.jetEmptyLock = true
             } else {
                 p.vel.y = lerpF(p.vel.y, 7.2f, dt * 8f)
@@ -726,14 +845,13 @@ class GameSimulation(
             }
         } else {
             p.jet = false
+            if (!input.jetHeld) p.jetArmed = false
         }
 
-        val jmp = input.jumpEdge
-        input.jumpEdge = false
         val targetHSpd = hypot(targetVx, targetVz)
         val effWx = if (targetHSpd > 1e-4f) targetVx / targetHSpd else 0f
         val effWz = if (targetHSpd > 1e-4f) targetVz / targetHSpd else 0f
-        moveGroundFighter(p, effWx, effWz, targetHSpd, jmp, dt)
+        moveGroundFighter(p, effWx, effWz, targetHSpd, groundJumpReq, dt)
 
         // Continuous firing while fire button is held (fireCd governs semi-auto & auto cadence)
         if (input.fireHeld && p.fireCd <= 0f) {
@@ -830,6 +948,10 @@ class GameSimulation(
             }
         }
         f.ground = landed
+        if (landed) {
+            f.airJumpCount = 0
+            f.jetArmed = false
+        }
         col.clampBounds(f.pos)
 
         val hSpd = hypot(f.vel.x, f.vel.z)
@@ -841,8 +963,11 @@ class GameSimulation(
                 val stepSfx = GameCatalog.MAPS[matchCfg.mapIndex].stepSfx
                 audio.play(stepSfx, if (f.isPlayer) 0.35f else 0.45f, pos = if (f.isPlayer) null else f.pos, refDist = 3f, maxDist = 28f, jitter = 0.2f)
             }
-        } else if (!prevGround && landed && f.isPlayer) {
-            audio.play("land", 0.45f)
+        } else {
+            if (f.isPlayer) audio.stopPlayerSteps()
+            if (!prevGround && landed && f.isPlayer) {
+                audio.play("land", 0.45f)
+            }
         }
     }
 
@@ -1089,7 +1214,11 @@ class GameSimulation(
         victim.deadT = 0f
         victim.reloadT = -1f
         victim.dodgeActiveT = 0f
+        victim.jet = false
+        victim.jetArmed = false
+        victim.isZoomLocked = false
         victim.deaths++
+        if (victim.isPlayer) audio.stopPlayerSteps()
 
         if (isHead) {
             val skY = victim.pos.y + when (victim.stance) {
@@ -1171,12 +1300,14 @@ class GameSimulation(
 
         val canRespawn = matchCfg.lives == 0 || victim.deaths < matchCfg.lives
         if (matchCfg.isRespawn && canRespawn) {
-            victim.respT = 3.2f
+            victim.respT = 3.0f
+            victim.respawnReady = false
             if (victim.isPlayer && matchCfg.lives > 1) {
                 toast("Vies restantes : ${matchCfg.lives - victim.deaths}", 2.2f)
             }
         } else {
             victim.respT = 0f
+            victim.respawnReady = false
         }
         checkMatchEnd(timeExpired = false)
     }
@@ -1184,7 +1315,9 @@ class GameSimulation(
     private fun checkMatchEnd(timeExpired: Boolean) {
         if (isEnding) return
         val lp = getLocalPlayer() ?: return
-        val aliveTeams = fighters.filter { it.alive || (matchCfg.isRespawn && it.respT > 0f) }.map { it.team }.distinct()
+        val aliveTeams = fighters.filter {
+            it.alive || (matchCfg.isRespawn && (matchCfg.lives == 0 || it.deaths < matchCfg.lives))
+        }.map { it.team }.distinct()
 
         var shouldEnd = false
         var win = false
@@ -1199,7 +1332,7 @@ class GameSimulation(
             } else {
                 lp.kills >= (fighters.maxOfOrNull { it.kills } ?: 0)
             }
-        } else if (!lp.alive && (!matchCfg.isRespawn || lp.respT <= 0f)) {
+        } else if (!lp.alive && (!matchCfg.isRespawn || (matchCfg.lives > 0 && lp.deaths >= matchCfg.lives))) {
             shouldEnd = true
             win = false
         } else if (aliveTeams.size <= 1 && fighters.size > 1) {
@@ -1452,7 +1585,15 @@ class GameSimulation(
         clouds.removeAll(toRemoveC.toSet())
 
         for (c in chests) {
-            if (c.open && c.openAnim < 1f) c.openAnim = min(1f, c.openAnim + dt * 3f)
+            if (c.open) {
+                if (c.openAnim < 1f) c.openAnim = min(1f, c.openAnim + dt * 3f)
+                c.restockT -= dt
+                if (c.restockT <= 0f) {
+                    c.open = false
+                }
+            } else if (c.openAnim > 0f) {
+                c.openAnim = max(0f, c.openAnim - dt * 3f)
+            }
         }
         val toRemoveL = ArrayList<LootObj>()
         for (l in loot) {
@@ -1465,13 +1606,17 @@ class GameSimulation(
 
     private fun detonateGrenade(g: GrenadeObj) {
         when (g.typeId) {
-            0 -> explodeAt(g.pos, 5.2f, 95f, g.ownerId)
+            0 -> {
+                explodeAt(g.pos, 5.2f, 95f, g.ownerId)
+                clouds.add(NadeCloudObj(g.pos.clone(), 0, 5.2f, 0.72f, 0.72f, g.ownerId, g.ownerTeam))
+            }
             1 -> {
                 clouds.add(NadeCloudObj(g.pos.clone(), 1, 5.5f, 12f, 12f, g.ownerId, g.ownerTeam))
                 audio.play("whoosh", 0.7f, pos = g.pos, maxDist = 35f)
             }
             2 -> clouds.add(NadeCloudObj(g.pos.clone(), 2, 4.8f, 10f, 10f, g.ownerId, g.ownerTeam))
             3 -> {
+                clouds.add(NadeCloudObj(g.pos.clone(), 3, 5.5f, 2.6f, 2.6f, g.ownerId, g.ownerTeam))
                 for (f in fighters) {
                     if (f.alive && f.team == g.ownerTeam && f.pos.dist(g.pos) < 5.5f) {
                         f.shield = min(50f, f.shield + 50f)
@@ -1567,6 +1712,7 @@ class GameSimulation(
     fun openChest(c: ChestObj, opener: Fighter) {
         if (c.open) return
         c.open = true
+        c.restockT = 25f
         audio.play("chest_open", 0.85f, pos = c.pos, maxDist = 25f)
         fun dropAt(k: Int, kind: String, wId: Int) {
             val ox = c.pos.x + cos(k * 2.1f) * 1.0f
@@ -1676,20 +1822,33 @@ class GameSimulation(
             camYaw = p.yaw
             camPitch = p.pitch
         } else if (p.mode == "drop" || p.mode == "chute" || thirdPersonCam || !p.alive) {
-            val backDist = if (p.mode == "drop" || p.mode == "chute") 4.2f else if (!p.alive) 3.6f else 2.65f
+            val backDist = if (p.mode == "drop" || p.mode == "chute") 4.2f else if (!p.alive) 3.4f else 2.65f
             val dir = forwardDir(p.yaw, p.pitch)
             val rightVec = Vec3(cos(p.yaw), 0f, -sin(p.yaw))
             val shoulderOff = if (p.mode == "normal" && p.alive) 0.42f else 0f
-            val pivot = eye.clone().addScaled(rightVec, shoulderOff).apply { y += 0.22f }
-            val pivotHit = if (shoulderOff > 0f) col.ray(eye.x, eye.y + 0.1f, eye.z, rightVec.x, 0f, rightVec.z, shoulderOff + 0.15f) else null
+            if (!tpsEyeInit || !p.ground && p.mode != "normal") {
+                tpsSmoothedEyeY = eye.y
+                tpsEyeInit = true
+            } else {
+                tpsSmoothedEyeY = lerpF(tpsSmoothedEyeY, eye.y, min(1f, dt * 16f))
+            }
+            val pivot = Vec3(eye.x + rightVec.x * shoulderOff, tpsSmoothedEyeY + 0.22f, eye.z + rightVec.z * shoulderOff)
+            val pivotHit = if (shoulderOff > 0f) col.ray(eye.x, tpsSmoothedEyeY + 0.1f, eye.z, rightVec.x, 0f, rightVec.z, shoulderOff + 0.15f) else null
             if (pivotHit != null) {
-                pivot.copy(eye).addScaled(rightVec, max(0f, pivotHit.d - 0.15f)).apply { y += 0.22f }
+                val safeOff = max(0f, pivotHit.d - 0.16f)
+                pivot.set(eye.x + rightVec.x * safeOff, tpsSmoothedEyeY + 0.22f, eye.z + rightVec.z * safeOff)
             }
             val hit = col.ray(pivot.x, pivot.y, pivot.z, -dir.x, -dir.y, -dir.z, backDist)
-            if (hit != null) {
-                camPos.copy(pivot).addScaled(dir, -max(0.35f, hit.d - 0.22f))
+            val targetDist = if (hit != null) max(0.40f, hit.d - 0.24f) else backDist
+            tpsSmoothedDist = if (targetDist < tpsSmoothedDist) {
+                lerpF(tpsSmoothedDist, targetDist, min(1f, dt * 28f))
             } else {
-                camPos.copy(pivot).addScaled(dir, -backDist)
+                lerpF(tpsSmoothedDist, targetDist, min(1f, dt * 8f))
+            }
+            camPos.copy(pivot).addScaled(dir, -tpsSmoothedDist)
+            if (!p.alive) {
+                val floorY = col.groundY(camPos.x, camPos.z, pivot.y + 0.5f, 6f)
+                if (floorY != null && camPos.y < floorY + 0.35f) camPos.y = floorY + 0.35f
             }
             camYaw = p.yaw
             camPitch = p.pitch
@@ -1710,13 +1869,13 @@ class GameSimulation(
         }
     }
 
-    fun buildRenderSnapshot(): RenderSceneSnapshot {
+    fun buildRenderSnapshot(): RenderSceneSnapshot = synchronized(snapLock) {
         val lp = getLocalPlayer()
         val st = lp?.activeWeaponStat()
         val sg = st?.let { GameCatalog.sightConfig(it.id) }
         val isScope = !isLobbyPreview && lp != null && lp.alive && lp.ads > 0.7f && sg?.type == "scope"
         val drawDistances = floatArrayOf(70f, 110f, 170f)
-        return RenderSceneSnapshot(
+        RenderSceneSnapshot(
             isLobby = isLobbyPreview,
             mapIndex = matchCfg.mapIndex,
             timeSec = timeSec,
@@ -1732,7 +1891,37 @@ class GameSimulation(
             lobbyOrbitYaw = lobbyOrbitYaw,
             lobbyOrbitZoom = lobbyOrbitZoom,
             lobbyFirePulse = lobbyFirePulse,
-            fighters = fighters.toList(),
+            fighters = fighters.map { f ->
+                val fStat = f.activeWeaponStat()
+                RenderFighterSnap(
+                    id = f.id,
+                    color = f.color,
+                    charIndex = f.charIndex,
+                    look = f.look,
+                    pos = f.pos.clone(),
+                    vel = f.vel.clone(),
+                    yaw = f.yaw,
+                    pitch = f.pitch,
+                    alive = f.alive,
+                    mode = f.mode,
+                    stance = f.stance,
+                    ground = f.ground,
+                    dive = f.dive,
+                    jet = f.jet,
+                    sprint = f.sprint,
+                    ads = f.ads,
+                    reloadFrac = if (f.reloadT >= 0f) f.reloadT / f.reloadMax else -1f,
+                    lastFireT = f.lastFireT,
+                    meleeSwingT = f.meleeSwingT,
+                    deadT = f.deadT,
+                    dodgeActiveT = f.dodgeActiveT,
+                    dodgeDir = f.dodgeDir,
+                    dodgeOscT = f.dodgeOscT,
+                    activeWeaponId = fStat?.id ?: -1,
+                    activeWeaponIsMelee = fStat?.isMelee ?: false,
+                    dualId = f.dualId
+                )
+            },
             localPlayerId = lp?.id ?: -1,
             isThirdPerson = thirdPersonCam,
             isScopeActive = isScope,
@@ -1743,26 +1932,28 @@ class GameSimulation(
             fpsAdsFrac = lp?.ads ?: 0f,
             fpsDualPistol = lp?.let { it.dualId > 0 && it.activeWeaponStat()?.id == it.dualId } ?: loadout.dualPistol,
             fpsFlash = (lp?.flashT ?: 0f) > 0f,
-            plane = plane,
-            zone = zone,
-            chests = chests.toList(),
-            loot = loot.toList(),
-            nades = nades.toList(),
-            clouds = clouds.toList(),
-            rockets = rockets.toList(),
-            tracers = tracers.toList(),
-            particles = particles.toList(),
-            bases = bases.toList(),
-            flags = flags.toList(),
-            throwArcPoints = throwArcSnap.points,
+            fpsWeaponId = st?.id ?: -1,
+            fpsWeaponIsMelee = st?.isMelee ?: false,
+            plane = RenderPlaneSnap(plane.active, plane.pos.clone(), plane.yaw),
+            zone = RenderZoneSnap(zone.active, zone.center.clone(), zone.r),
+            chests = chests.map { RenderChestSnap(it.pos.clone(), it.yaw, it.open, it.openAnim) },
+            loot = loot.map { RenderLootSnap(it.kind, it.weaponId, it.pos.clone(), it.age) },
+            nades = nades.map { RenderNadeSnap(it.typeId, it.pos.clone()) },
+            clouds = clouds.map { RenderCloudSnap(it.pos.clone(), it.typeId, it.radius, it.life, it.maxLife) },
+            rockets = rockets.map { RenderRocketSnap(it.pos.clone()) },
+            tracers = tracers.map { RenderTracerSnap(it.start.clone(), it.end.clone(), it.colorHex, it.life, it.maxLife) },
+            particles = particles.map { RenderParticleSnap(it.pos.clone(), it.colorHex, it.size, it.life, it.maxLife) },
+            bases = bases.map { RenderBaseSnap(it.team, it.pos.clone()) },
+            flags = flags.map { RenderFlagSnap(it.state, it.homeTeam, it.pos.clone()) },
+            throwArcPoints = throwArcSnap.points.map { it.clone() },
             throwArcEnd = throwArcSnap.end?.clone(),
             throwArcNormal = throwArcSnap.normal?.clone(),
-            skullBreaks = skullBreaks.toList()
+            skullBreaks = skullBreaks.map { RenderSkullSnap(it.pos.clone(), it.life, it.maxLife) }
         )
     }
 
-    fun buildHudState(): HudUiState {
-        val lp = getLocalPlayer() ?: return HudUiState()
+    fun buildHudState(): HudUiState = synchronized(snapLock) {
+        val lp = getLocalPlayer() ?: return@synchronized HudUiState()
         val st = lp.activeWeaponStat()
         val sl = lp.activeWeaponSlot()
         val sg = st?.let { GameCatalog.sightConfig(it.id) }
@@ -1785,8 +1976,9 @@ class GameSimulation(
             )
         }
 
+        val remExact = if (matchCfg.timeLimitSec > 0) (matchCfg.timeLimitSec - timeSec).coerceAtLeast(0f) else 0f
         val timerStr = if (matchCfg.timeLimitSec > 0) {
-            val rem = max(0, matchCfg.timeLimitSec - timeSec.toInt())
+            val rem = ceil(remExact).toInt().coerceAtLeast(0)
             "%d:%02d".format(rem / 60, rem % 60)
         } else ""
 
@@ -1835,26 +2027,32 @@ class GameSimulation(
 
         val spreadGap = if (st != null) (6f + (st.spreadBase * 240f + lp.recoilAcc * 2f) * (1f - lp.ads * 0.7f)).coerceIn(3f, 26f) else 6f
 
-        return HudUiState(
+        HudUiState(
             hp = lp.hp,
             shield = lp.shield,
             aliveCount = fighters.count { it.alive },
             kills = lp.kills,
             deaths = lp.deaths,
             matchTimerText = timerStr,
+            countdownAlert = matchCfg.timeLimitSec > 0 && remExact in 0.05f..10.5f,
             zoneStatusText = zoneStr,
             teamScoreText = scoreStr,
             ammoText = if (st?.isMelee == true) "Corps à corps" else if (sl != null) "${sl.mag} / ${sl.res}" else "",
             nadesCount = lp.nades.size,
+            currentNadeId = curNadeId,
             currentNadeName = nadeDef.name,
             currentNadeColor = nadeDef.colorHex,
+            heldNadeTypes = lp.nades.distinct(),
             jetFuel = lp.jetFuel,
             stamina = lp.stamina,
+            canJetpack = !lp.ground && lp.airJumpCount >= 1 && !lp.jetEmptyLock && lp.jetFuel > 0.02f,
+            isSprinting = lp.sprint,
             mode = lp.mode,
             stance = lp.stance,
             reloading = lp.reloadT >= 0f,
             reloadProgress = if (lp.reloadT >= 0f) 1f - lp.reloadT / lp.reloadMax else 0f,
             isAds = lp.ads > 0.4f,
+            isAdsLocked = lp.isZoomLocked,
             isScope = isScope,
             scopeZoom = zoom,
             canBreathHold = isScope && lp.breathT > 0.05f,
@@ -1888,7 +2086,10 @@ class GameSimulation(
             killBannerSub = if (killBannerTimer > 0f) killBannerSub else null,
             killBannerColor = killBannerColor,
             multiKillText = if (multiKillTimer > 0f) multiKillText else null,
-            leaderboard = buildLeaderboard()
+            leaderboard = buildLeaderboard(),
+            isDeadWaiting = !lp.alive && !isLobbyPreview,
+            playerRespawnSec = ceil(lp.respT).toInt().coerceAtLeast(0),
+            playerRespawnReady = !lp.alive && lp.respawnReady
         )
     }
 

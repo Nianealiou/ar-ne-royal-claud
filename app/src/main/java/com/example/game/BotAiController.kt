@@ -231,7 +231,7 @@ object BotAiController {
             if (ai.stuckT > 1.2f) {
                 if (bot.pos.distXZ(ai.stuckPos) < 0.45f) {
                     ai.jumpReq = true
-                    ai.goal = world.randomWalk()
+                    ai.goal = if (undergroundOnlyMode) world.randomWalkUnderground() else world.randomWalkSurface()
                     ai.path = null
                 }
                 ai.stuckPos.copy(bot.pos)
@@ -341,7 +341,8 @@ object BotAiController {
             val pick = enemies[(Math.random() * enemies.size).toInt().coerceIn(0, enemies.lastIndex)]
             ai.goal = pick.pos.clone(); ai.state = "hunt"; ai.path = null; ai.pi = 0; ai.goalT = randRange(5f, 10f)
         } else {
-            ai.goal = world.randomWalk(); ai.state = "roam"; ai.path = null; ai.pi = 0; ai.goalT = randRange(6f, 11f)
+            ai.goal = if (undergroundOnlyMode) world.randomWalkUnderground() else world.randomWalkSurface()
+            ai.state = "roam"; ai.path = null; ai.pi = 0; ai.goalT = randRange(6f, 11f)
         }
     }
 
@@ -385,7 +386,12 @@ object BotAiController {
 
     @Volatile
     private var currentWorldRef: WorldCollider? = null
-    fun bindWorld(world: WorldCollider?) { currentWorldRef = world }
+    @Volatile
+    private var undergroundOnlyMode: Boolean = false
+    fun bindWorld(world: WorldCollider?, undergroundOnly: Boolean = false) {
+        currentWorldRef = world
+        undergroundOnlyMode = undergroundOnly
+    }
     private fun returnPathWorld(): WorldCollider? = currentWorldRef
 
     private fun randRange(min: Float, max: Float): Float = min + Math.random().toFloat() * (max - min)
