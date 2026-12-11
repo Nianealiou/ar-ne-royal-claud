@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,18 +16,23 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.EndMatchResult
 import com.example.data.ProfileState
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -38,15 +44,20 @@ fun SplashScreen(
     ready: Boolean,
     onTapPlay: () -> Unit
 ) {
-    val inf = rememberInfiniteTransition(label = "splashAnim")
-    val stripeShift by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 120f,
-        animationSpec = infiniteRepeatable(tween(4000, easing = LinearEasing)),
-        label = "stripes"
+    var revealCredit by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(2000L)
+        revealCredit = true
+    }
+
+    val veilAlpha by animateFloatAsState(
+        targetValue = if (revealCredit) 0f else 1f,
+        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+        label = "creditVeil"
     )
+    val inf = rememberInfiniteTransition(label = "splashAnim")
     val tapAlpha by inf.animateFloat(
-        initialValue = 0.35f,
+        initialValue = 0.45f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
         label = "tapPulse"
@@ -55,11 +66,7 @@ fun SplashScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(AreneColors.DeepViolet, Color(0xFF3A1A8C), Color(0xFF7B1C63))
-                )
-            )
+            .background(Color(0xFF060B14))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -67,64 +74,101 @@ fun SplashScreen(
                 onClick = onTapPlay
             )
             .testTag("splash_screen")
-            .safeDrawingPadding()
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val step = 110f
-            var x = -size.height + (stripeShift % step)
-            while (x < size.width + size.height) {
-                drawLine(
-                    color = Color.White.copy(alpha = 0.06f),
-                    start = Offset(x, 0f),
-                    end = Offset(x + size.height * 0.45f, size.height),
-                    strokeWidth = 24f
-                )
-                x += step
-            }
+        // Subtle ambient cropped backdrop so ultra-wide screens have zero harsh edges
+        Image(
+            painter = painterResource(R.drawable.splash_launch_art),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(0.28f)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xAA060B14))
+        )
+
+        // Main launch artwork fitted in full so top helmet & bottom "creat by MAN99" are never clipped
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .align(Alignment.Center),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(R.drawable.splash_launch_art),
+                contentDescription = "Écran de lancement Arène Royale",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
+        // Smoky veil covering the bottom "creat by MAN99" banner for the first ~2 seconds, then dissolving
+        if (veilAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(veilAlpha)
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.74f to Color.Transparent,
+                            0.82f to Color(0xFF060B14),
+                            1.00f to Color(0xFF060B14)
+                        )
+                    )
+            )
+        }
+
+        // Top-Left compact Title
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 36.dp, top = 28.dp)
+                .safeDrawingPadding()
+                .padding(start = 24.dp, top = 16.dp)
         ) {
             Text(
                 text = "ARÈNE",
                 fontFamily = BarlowDisplayFont,
                 fontWeight = FontWeight.Black,
                 fontStyle = FontStyle.Italic,
-                fontSize = 72.sp,
-                lineHeight = 66.sp,
+                fontSize = 44.sp,
+                lineHeight = 40.sp,
                 color = AreneColors.GoldYellow
             )
             Box(
                 modifier = Modifier
                     .clip(SlantedButtonShape(0.06f))
                     .background(AreneColors.MagentaHot)
-                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .padding(horizontal = 14.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = "ROYALE",
                     fontFamily = BarlowDisplayFont,
                     fontWeight = FontWeight.Black,
                     fontStyle = FontStyle.Italic,
-                    fontSize = 26.sp,
-                    letterSpacing = 6.sp,
+                    fontSize = 18.sp,
+                    letterSpacing = 4.sp,
                     color = Color.White
                 )
             }
         }
 
+        // Bottom-Left compact Progress Bar
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 36.dp, bottom = 36.dp)
+                .safeDrawingPadding()
+                .padding(start = 20.dp, bottom = 18.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .width(340.dp)
-                    .height(8.dp)
-                    .background(Color.White.copy(alpha = 0.2f))
+                    .width(190.dp)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color.White.copy(alpha = 0.22f))
             ) {
                 Box(
                     modifier = Modifier
@@ -133,30 +177,33 @@ fun SplashScreen(
                         .background(AreneColors.CyanAccent)
                 )
             }
-            Spacer(Modifier.height(10.dp))
-            Text(text = statusText, color = Color.White, fontSize = 14.sp)
-            if (ready) {
-                Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
+            Text(text = statusText, color = Color.White.copy(alpha = 0.88f), fontSize = 12.sp)
+        }
+
+        // Bottom-Right Tap to Play CTA (clear of bottom-center "creat by MAN99" banner)
+        if (ready) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .safeDrawingPadding()
+                    .padding(end = 20.dp, bottom = 16.dp)
+                    .clip(SlantedButtonShape(0.08f))
+                    .background(AreneColors.DeepViolet.copy(alpha = 0.88f))
+                    .border(1.5.dp, AreneColors.GoldYellow.copy(alpha = tapAlpha), SlantedButtonShape(0.08f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .testTag("splash_tap_button")
+            ) {
                 Text(
                     text = "TOUCHE POUR JOUER",
                     fontFamily = BarlowDisplayFont,
                     fontWeight = FontWeight.Black,
                     fontStyle = FontStyle.Italic,
-                    fontSize = 24.sp,
-                    color = AreneColors.GoldYellow.copy(alpha = tapAlpha),
-                    modifier = Modifier.testTag("splash_tap_button")
+                    fontSize = 16.sp,
+                    color = AreneColors.GoldYellow.copy(alpha = tapAlpha)
                 )
             }
         }
-
-        Text(
-            text = "v8.2 · hors ligne",
-            color = Color.White.copy(alpha = 0.65f),
-            fontSize = 11.sp,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-        )
     }
 }
 
