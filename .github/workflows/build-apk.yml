@@ -29,34 +29,101 @@ jobs:
           java-version: "21"
 
       - name: Configurer le SDK Android
-        uses: android-actions/setup-android@v3
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            if command -v sudo >/dev/null 2>&1; then
+              sudo mkdir -p "$SDK_DIR"
+              sudo chown "$(id -u):$(id -g)" "$SDK_DIR"
+            else
+              SDK_DIR="$HOME/android-sdk"
+              mkdir -p "$SDK_DIR"
+            fi
+          elif [ ! -w "$SDK_DIR" ]; then
+            if command -v sudo >/dev/null 2>&1; then
+              sudo mkdir -p "$SDK_DIR/licenses" "$SDK_DIR/platforms" "$SDK_DIR/build-tools" "$SDK_DIR/platform-tools" "$SDK_DIR/cmdline-tools"
+              sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR/licenses" "$SDK_DIR/platforms" "$SDK_DIR/build-tools" "$SDK_DIR/platform-tools" "$SDK_DIR/cmdline-tools"
+              sudo chown "$(id -u):$(id -g)" "$SDK_DIR"
+            else
+              SDK_DIR="$HOME/android-sdk"
+              mkdir -p "$SDK_DIR"
+            fi
+          fi
+
+          SDKMANAGER=""
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          else
+            SDKMANAGER="$(ls -1 "$SDK_DIR"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1 || true)"
+          fi
+
+          if [ -n "$SDKMANAGER" ] && ! "$SDKMANAGER" --version >/dev/null 2>&1; then
+            SDKMANAGER=""
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            curl -fsSL -o /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip" \
+              || curl -fsSL -o /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-unpack
+            rm -rf "$SDK_DIR/cmdline-tools/latest"
+            mv /tmp/cmdline-tools-unpack/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-unpack
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
       - name: Configurer Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Préparer la clé de signature debug
+        shell: bash
         run: |
+          if [ -f debug.keystore ]; then
+            if ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+              rm -f debug.keystore
+            fi
+          fi
+          if [ ! -f debug.keystore ] && [ -s debug.keystore.base64 ]; then
+            tr -d '\r\n\t ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+            if [ -f debug.keystore ] && ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+              rm -f debug.keystore
+            fi
+          fi
           if [ ! -f debug.keystore ]; then
-            if [ -s debug.keystore.base64 ]; then
-              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
-            fi
-            if [ ! -f debug.keystore ]; then
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
 
       - name: Compiler l'APK Android
+        shell: bash
         run: |
+          sed -i 's/\r$//' ./gradlew
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk AreneRoyale.apk
 
       - name: Sauvegarder l'APK en artefact Actions
@@ -67,18 +134,18 @@ jobs:
           if-no-files-found: error
 
       - name: Publier l'APK sur GitHub Releases
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          NOTES="Build APK depuis ${GITHUB_REF_NAME} (${GITHUB_SHA}). Téléchargez AreneRoyale.apk et ouvrez-le sur Android pour l'installer."
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest AreneRoyale.apk --clobber
-            gh release edit latest \
-              --latest \
-              --notes "Dernier build APK depuis \`${{ github.ref_name }}\` (${{ github.sha }}). Téléchargez **AreneRoyale.apk** et ouvrez-le sur Android pour l'installer."
+            gh release edit latest --latest --notes "$NOTES"
           else
             gh release create latest AreneRoyale.apk \
               --latest \
-              --target "${{ github.sha }}" \
+              --target "$GITHUB_SHA" \
               --title "Arène Royale — Dernier APK" \
-              --notes "Téléchargez **AreneRoyale.apk** ci-dessous et ouvrez-le sur Android pour l'installer."
+              --notes "$NOTES"
           fi

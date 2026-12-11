@@ -360,7 +360,7 @@ class GlesRenderer(
             if (l.kind == "w") {
                 val wm = GameCatalog.WEAPON_MODELS[l.weaponId]
                 val g = wm?.let { getOrLoadWeapon(it.id) }
-                if (g != null && wm != null) {
+                if (g != null) {
                     val sf = wm.scaleFactor * 1.25f
                     Mat4Util.composeTRS(l.pos.x, bobY, l.pos.z, lq.x, lq.y, lq.z, lq.w, sf, sf, sf, modelMat)
                     meshRenderer.drawModel(g, modelMat)
