@@ -1,0 +1,6 @@
+{
+  "name": "Arène Royale",
+  "description": "Jeu de tir 3D hors ligne et LAN multijoueur : Battle Royale avec largage en avion cargo, modes par équipe et capture de drapeaux, 27 armes et 5 cartes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

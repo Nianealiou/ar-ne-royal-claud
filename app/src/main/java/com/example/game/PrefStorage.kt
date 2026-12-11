@@ -1,0 +1,144 @@
+package com.example.game
+
+import android.content.Context
+import com.example.data.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+class PrefStorage(context: Context) {
+    private val prefs = context.getSharedPreferences("arene_royale_prefs", Context.MODE_PRIVATE)
+
+    data class LoadedAll(
+        val profile: ProfileState,
+        val settings: SettingsState,
+        val loadout: LoadoutConfig,
+        val matchCfg: MatchConfig
+    )
+
+    fun load(): LoadedAll {
+        val raw = prefs.getString("state_json", null) ?: return LoadedAll(
+            ProfileState(), SettingsState(), LoadoutConfig(), MatchConfig()
+        )
+        return try {
+            val root = JSONObject(raw)
+            val pf = root.optJSONObject("pf")?.let {
+                ProfileState(
+                    name = it.optString("name", "Joueur").take(16).ifBlank { "Joueur" },
+                    xp = it.optInt("xp", 0),
+                    level = it.optInt("lv", 1).coerceAtLeast(1),
+                    games = it.optInt("g", 0),
+                    wins = it.optInt("w", 0),
+                    kills = it.optInt("k", 0)
+                )
+            } ?: ProfileState()
+
+            val st = root.optJSONObject("st")?.let {
+                SettingsState(
+                    quality = it.optInt("q", 1).coerceIn(0, 2),
+                    shadows = it.optBoolean("sh", true),
+                    drawDist = it.optInt("d", 1).coerceIn(0, 2),
+                    volume = it.optDouble("vol", 0.8).toFloat().coerceIn(0f, 1f),
+                    soundOn = it.optBoolean("soundOn", true),
+                    sens = it.optDouble("sens", 1.0).toFloat().coerceIn(0.4f, 2.0f),
+                    fov = it.optDouble("fov", 75.0).toFloat().coerceIn(60f, 100f),
+                    btnScale = it.optDouble("bs", 1.0).toFloat().coerceIn(0.7f, 1.3f),
+                    btnOpacity = it.optDouble("bo", 1.0).toFloat().coerceIn(0.3f, 1.0f),
+                    aimAssist = it.optBoolean("aa", true),
+                    autoDrs = it.optBoolean("drs", true)
+                )
+            } ?: SettingsState()
+
+            val cfg = root.optJSONObject("cfg")?.let {
+                val lkObj = it.optJSONObject("look")
+                val lk = if (lkObj != null) {
+                    LookConfig(
+                        top = if (lkObj.has("top")) lkObj.getInt("top") else null,
+                        bottom = if (lkObj.has("bottom")) lkObj.getInt("bottom") else null,
+                        shoes = if (lkObj.has("shoes")) lkObj.getInt("shoes") else null,
+                        hair = if (lkObj.has("hair")) lkObj.getInt("hair") else null,
+                        head = if (lkObj.has("head")) lkObj.getInt("head") else null,
+                        skin = if (lkObj.has("skin")) lkObj.getInt("skin") else null
+                    )
+                } else LookConfig()
+                val nArr = it.optJSONArray("nades")
+                val nades = if (nArr != null && nArr.length() == 3) {
+                    listOf(nArr.getInt(0).coerceIn(0, 4), nArr.getInt(1).coerceIn(0, 4), nArr.getInt(2).coerceIn(0, 4))
+                } else listOf(0, 0, 0)
+                LoadoutConfig(
+                    color = it.optInt("col", GameCatalog.CLOTH_COLORS[0]),
+                    hatColor = it.optInt("hc", GameCatalog.SHOE_COLORS[0]),
+                    startWeapon = it.optInt("w0", 6).coerceIn(0, 26),
+                    meleeWeapon = it.optInt("kn", 14),
+                    thirdPerson = it.optBoolean("tp", false),
+                    charIndex = it.optInt("ch", 0).coerceIn(0, GameCatalog.CHAR_MODELS.lastIndex),
+                    look = lk,
+                    dualPistol = it.optBoolean("dual", false),
+                    nades = nades
+                )
+            } ?: LoadoutConfig()
+
+            val m = root.optJSONObject("m")?.let {
+                val tSz = it.optJSONArray("teamSizes")
+                val sizes = if (tSz != null && tSz.length() == 3) {
+                    listOf(tSz.getInt(0), tSz.getInt(1), tSz.getInt(2))
+                } else listOf(it.optInt("TA", 2), it.optInt("TB", 2), it.optInt("TC", 2))
+                MatchConfig(
+                    mapIndex = it.optInt("sel", 0).coerceIn(0, GameCatalog.MAPS.lastIndex),
+                    totalPlayers = it.optInt("N", 6).coerceIn(2, 9),
+                    teamMode = it.optInt("MODE", 0),
+                    lives = it.optInt("LIVES", 1),
+                    timeLimitSec = it.optInt("TLIM", 0),
+                    botDifficulty = it.optInt("BOTDIF", 1).coerceIn(0, 3),
+                    numTeams = it.optInt("NTEAMS", 2).coerceIn(2, 3),
+                    teamSizes = sizes,
+                    teamRule = it.optInt("TMODE", 0).coerceIn(0, 3),
+                    flagsCount = it.optInt("FLAGS", 3),
+                    myTeam = it.optInt("MYTEAM", 0)
+                )
+            } ?: MatchConfig()
+
+            LoadedAll(pf, st, cfg, m)
+        } catch (_: Exception) {
+            LoadedAll(ProfileState(), SettingsState(), LoadoutConfig(), MatchConfig())
+        }
+    }
+
+    fun save(pf: ProfileState, st: SettingsState, cfg: LoadoutConfig, m: MatchConfig) {
+        try {
+            val root = JSONObject()
+            root.put("pf", JSONObject().apply {
+                put("name", pf.name); put("xp", pf.xp); put("lv", pf.level)
+                put("g", pf.games); put("w", pf.wins); put("k", pf.kills)
+            })
+            root.put("st", JSONObject().apply {
+                put("q", st.quality); put("sh", st.shadows); put("d", st.drawDist)
+                put("vol", st.volume.toDouble()); put("soundOn", st.soundOn)
+                put("sens", st.sens.toDouble()); put("fov", st.fov.toDouble())
+                put("bs", st.btnScale.toDouble()); put("bo", st.btnOpacity.toDouble())
+                put("aa", st.aimAssist); put("drs", st.autoDrs)
+            })
+            root.put("cfg", JSONObject().apply {
+                put("col", cfg.color); put("hc", cfg.hatColor); put("w0", cfg.startWeapon)
+                put("kn", cfg.meleeWeapon); put("tp", cfg.thirdPerson); put("ch", cfg.charIndex)
+                put("dual", cfg.dualPistol)
+                put("nades", JSONArray(cfg.nades))
+                put("look", JSONObject().apply {
+                    cfg.look.top?.let { put("top", it) }
+                    cfg.look.bottom?.let { put("bottom", it) }
+                    cfg.look.shoes?.let { put("shoes", it) }
+                    cfg.look.hair?.let { put("hair", it) }
+                    cfg.look.head?.let { put("head", it) }
+                    cfg.look.skin?.let { put("skin", it) }
+                })
+            })
+            root.put("m", JSONObject().apply {
+                put("sel", m.mapIndex); put("N", m.totalPlayers); put("MODE", m.teamMode)
+                put("LIVES", m.lives); put("TLIM", m.timeLimitSec); put("BOTDIF", m.botDifficulty)
+                put("NTEAMS", m.numTeams); put("teamSizes", JSONArray(m.teamSizes))
+                put("TMODE", m.teamRule); put("FLAGS", m.flagsCount); put("MYTEAM", m.myTeam)
+            })
+            prefs.edit().putString("state_json", root.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+}

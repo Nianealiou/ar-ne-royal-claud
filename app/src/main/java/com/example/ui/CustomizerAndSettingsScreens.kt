@@ -1,0 +1,508 @@
+package com.example.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.*
+import kotlin.math.roundToInt
+
+@Composable
+fun CustomizerScreen(
+    profile: ProfileState,
+    loadout: LoadoutConfig,
+    selectedCustTab: Int,
+    selectedWeaponCat: String,
+    onSelectTab: (AppScreen) -> Unit,
+    onRenameProfile: (String) -> Unit,
+    onSelectCustTab: (Int) -> Unit,
+    onSelectWeaponCat: (String) -> Unit,
+    onUpdateLoadout: ((LoadoutConfig) -> LoadoutConfig) -> Unit,
+    onRandomize: () -> Unit,
+    onReset: () -> Unit,
+    onOrbitCharacter: (Float) -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler { onBack() }
+
+    val avatarColor = Color((loadout.look.top ?: loadout.color) or 0xFF000000.toInt())
+    var selectedPart by remember { mutableStateOf("top") }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectDragGestures { change, drag ->
+                    change.consume()
+                    onOrbitCharacter(drag.x * 0.01f)
+                }
+            }
+    ) {
+        LobbyHeader(
+            activeScreen = AppScreen.CUSTOMIZER,
+            profile = profile,
+            avatarColor = avatarColor,
+            isPaused = false,
+            onSelectTab = onSelectTab,
+            onRenameProfile = onRenameProfile
+        )
+
+        // Left Sub-tabs (Tenue / Arme / Caméra)
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 12.dp, top = 64.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("Tenue", "Arme", "Caméra").forEachIndexed { idx, label ->
+                val on = selectedCustTab == idx
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 112.dp, minHeight = 48.dp)
+                        .clip(SlantedButtonShape(0.06f))
+                        .background(if (on) AreneColors.GoldYellow else AreneColors.CardViolet.copy(alpha = 0.85f))
+                        .clickable { onSelectCustTab(idx) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("cust_subtab_$idx"),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = label,
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 14.sp,
+                        color = if (on) Color(0xFF1A0B4A) else Color.White
+                    )
+                }
+            }
+        }
+
+        // Right Pane
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(top = 64.dp, end = 14.dp, bottom = 14.dp)
+                .width(380.dp)
+                .fillMaxHeight()
+                .background(AreneColors.DeepViolet.copy(alpha = 0.84f), RoundedCornerShape(10.dp))
+                .padding(12.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when (selectedCustTab) {
+                0 -> {
+                    SectionLabel("Modèle du personnage")
+                    FlowOptionRow {
+                        GameCatalog.CHAR_MODELS.forEach { cm ->
+                            SlantedOptionButton(
+                                text = cm.name,
+                                selected = loadout.charIndex == cm.id,
+                                tag = "char_model_${cm.id}"
+                            ) {
+                                onUpdateLoadout { it.copy(charIndex = cm.id) }
+                            }
+                        }
+                    }
+
+                    SectionLabel("Partie du corps / équipement")
+                    val parts = listOf(
+                        "top" to "Haut",
+                        "bottom" to "Bas",
+                        "shoes" to "Chaussures",
+                        "hair" to "Cheveux",
+                        "head" to "Casque / chapeau",
+                        "skin" to "Peau"
+                    )
+                    FlowOptionRow {
+                        parts.forEach { (key, lbl) ->
+                            SlantedOptionButton(text = lbl, selected = selectedPart == key, tag = "part_$key") {
+                                selectedPart = key
+                            }
+                        }
+                    }
+
+                    SectionLabel("Couleur")
+                    val palette = when (selectedPart) {
+                        "hair" -> GameCatalog.HAIR_COLORS
+                        "shoes" -> GameCatalog.SHOE_COLORS
+                        "skin" -> GameCatalog.SKIN_COLORS
+                        else -> GameCatalog.CLOTH_COLORS
+                    }
+                    val activeCol = when (selectedPart) {
+                        "top" -> loadout.look.top
+                        "bottom" -> loadout.look.bottom
+                        "shoes" -> loadout.look.shoes
+                        "hair" -> loadout.look.hair
+                        "head" -> loadout.look.head
+                        else -> loadout.look.skin
+                    }
+                    FlowOptionRow {
+                        palette.forEach { hex ->
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex or 0xFF000000.toInt()))
+                                    .border(if (activeCol == hex) 3.dp else 1.dp, if (activeCol == hex) Color.White else Color.White.copy(alpha = 0.3f), CircleShape)
+                                    .clickable {
+                                        onUpdateLoadout { ld ->
+                                            val lk = ld.look
+                                            val updated = when (selectedPart) {
+                                                "top" -> lk.copy(top = hex)
+                                                "bottom" -> lk.copy(bottom = hex)
+                                                "shoes" -> lk.copy(shoes = hex)
+                                                "hair" -> lk.copy(hair = hex)
+                                                "head" -> lk.copy(head = hex)
+                                                else -> lk.copy(skin = hex)
+                                            }
+                                            ld.copy(look = updated, color = updated.top ?: ld.color)
+                                        }
+                                    }
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                        SlantedOptionButton("Aléatoire", false, "look_random_button") { onRandomize() }
+                        SlantedOptionButton("Réinitialiser", false, "look_reset_button") { onReset() }
+                    }
+                }
+                1 -> {
+                    SectionLabel("Catégorie")
+                    FlowOptionRow {
+                        GameCatalog.CATEGORIES.forEach { cat ->
+                            SlantedOptionButton(
+                                text = cat,
+                                selected = selectedWeaponCat == cat,
+                                tag = "wcat_$cat"
+                            ) {
+                                onSelectWeaponCat(cat)
+                            }
+                        }
+                    }
+
+                    SectionLabel("Arme de départ")
+                    val weaponsInCat = GameCatalog.WEAPON_STATS.filter { it.cat == selectedWeaponCat }
+                    FlowOptionRow {
+                        weaponsInCat.forEach { w ->
+                            val on = loadout.startWeapon == w.id
+                            Column(
+                                modifier = Modifier
+                                    .width(106.dp)
+                                    .background(if (on) AreneColors.GoldYellow else AreneColors.CardViolet)
+                                    .border(width = 2.dp, color = Color(w.rarityColorHex))
+                                    .clickable {
+                                        onUpdateLoadout { it.copy(startWeapon = w.id) }
+                                    }
+                                    .padding(8.dp)
+                                    .testTag("weapon_card_${w.id}")
+                            ) {
+                                Text(
+                                    text = w.name,
+                                    fontFamily = BarlowDisplayFont,
+                                    fontWeight = FontWeight.Black,
+                                    fontStyle = FontStyle.Italic,
+                                    fontSize = 12.sp,
+                                    color = if (on) Color(0xFF1A0B4A) else Color.White,
+                                    maxLines = 2
+                                )
+                                Text(
+                                    text = "DMG ${w.dmg.toInt()} · ${if (w.isMelee) "CAC" else "${w.mag}"}",
+                                    fontSize = 10.sp,
+                                    color = if (on) Color(0xFF1A0B4A) else AreneColors.CyanAccent
+                                )
+                            }
+                        }
+                    }
+
+                    val curW = GameCatalog.WEAPON_STATS[loadout.startWeapon]
+                    if (curW.cat == "Pistolet") {
+                        SectionLabel("Double pistolet")
+                        FlowOptionRow {
+                            SlantedOptionButton("Simple", !loadout.dualPistol, "dual_off") {
+                                onUpdateLoadout { it.copy(dualPistol = false) }
+                            }
+                            SlantedOptionButton("Double", loadout.dualPistol, "dual_on") {
+                                onUpdateLoadout { it.copy(dualPistol = true) }
+                            }
+                        }
+                    }
+
+                    SectionLabel("Grenades de départ (3 emplacements)")
+                    loadout.nades.forEachIndexed { slotIdx, typeId ->
+                        Text("Slot ${slotIdx + 1}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                        FlowOptionRow {
+                            GameCatalog.GRENADES.forEach { g ->
+                                SlantedOptionButton(
+                                    text = g.name,
+                                    selected = typeId == g.id,
+                                    tag = "nade_${slotIdx}_${g.id}"
+                                ) {
+                                    onUpdateLoadout { ld ->
+                                        val next = ld.nades.toMutableList()
+                                        next[slotIdx] = g.id
+                                        ld.copy(nades = next)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    SectionLabel("Vue en partie")
+                    FlowOptionRow {
+                        SlantedOptionButton("1re personne (FPS)", !loadout.thirdPerson, "cam_fps") {
+                            onUpdateLoadout { it.copy(thirdPerson = false) }
+                        }
+                        SlantedOptionButton("3e personne (TPS)", loadout.thirdPerson, "cam_tps") {
+                            onUpdateLoadout { it.copy(thirdPerson = true) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(
+    profile: ProfileState,
+    loadout: LoadoutConfig,
+    settings: SettingsState,
+    selectedSetTab: Int,
+    showCreditsDialog: Boolean,
+    onSelectTab: (AppScreen) -> Unit,
+    onRenameProfile: (String) -> Unit,
+    onSelectSetTab: (Int) -> Unit,
+    onUpdateSettings: ((SettingsState) -> SettingsState) -> Unit,
+    onToggleCredits: (Boolean) -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler { onBack() }
+
+    if (showCreditsDialog) {
+        AlertDialog(
+            onDismissRequest = { onToggleCredits(false) },
+            title = { Text("Crédits — Arène Royale v8.2", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black) },
+            text = {
+                Text(
+                    "• Personnages, animations (UAL 1 & 2), coffre, kits : Quaternius (CC0)\n" +
+                        "• Armes : polyy.ai « 3D Low-Poly Guns Pack » (CC0)\n" +
+                        "• Cartes : « PvP Battle Maps » par Shuriken Studio\n" +
+                        "• Avion cargo : « Cargo Freighter » par Polyfork (CC BY 4.0)\n" +
+                        "• Parachute & jetpack : Packs fournis\n" +
+                        "• Sons : SpritePilot Sound Effects (CC0), Military Free 40",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { onToggleCredits(false) }) { Text("Fermer") }
+            }
+        )
+    }
+
+    val avatarColor = Color((loadout.look.top ?: loadout.color) or 0xFF000000.toInt())
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LobbyHeader(
+            activeScreen = AppScreen.SETTINGS,
+            profile = profile,
+            avatarColor = avatarColor,
+            isPaused = false,
+            onSelectTab = onSelectTab,
+            onRenameProfile = onRenameProfile
+        )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 12.dp, top = 64.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("Graphismes", "Audio", "Commandes").forEachIndexed { idx, label ->
+                val on = selectedSetTab == idx
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 128.dp, minHeight = 48.dp)
+                        .clip(SlantedButtonShape(0.06f))
+                        .background(if (on) AreneColors.GoldYellow else AreneColors.CardViolet.copy(alpha = 0.85f))
+                        .clickable { onSelectSetTab(idx) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("set_subtab_$idx"),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = label,
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 14.sp,
+                        color = if (on) Color(0xFF1A0B4A) else Color.White
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(top = 64.dp, end = 14.dp, bottom = 14.dp)
+                .width(380.dp)
+                .fillMaxHeight()
+                .background(AreneColors.DeepViolet.copy(alpha = 0.84f), RoundedCornerShape(10.dp))
+                .padding(12.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when (selectedSetTab) {
+                0 -> {
+                    SectionLabel("Résolution")
+                    FlowOptionRow {
+                        listOf("Basse", "Moyenne", "Haute").forEachIndexed { idx, lbl ->
+                            SlantedOptionButton(lbl, settings.quality == idx, "gfx_q_$idx") {
+                                onUpdateSettings { it.copy(quality = idx) }
+                            }
+                        }
+                    }
+                    SectionLabel("Ombres")
+                    FlowOptionRow {
+                        SlantedOptionButton("Activées", settings.shadows, "gfx_sh_on") { onUpdateSettings { it.copy(shadows = true) } }
+                        SlantedOptionButton("Désactivées", !settings.shadows, "gfx_sh_off") { onUpdateSettings { it.copy(shadows = false) } }
+                    }
+                    SectionLabel("Distance d'affichage")
+                    FlowOptionRow {
+                        listOf("Courte", "Normale", "Lointaine").forEachIndexed { idx, lbl ->
+                            SlantedOptionButton(lbl, settings.drawDist == idx, "gfx_d_$idx") {
+                                onUpdateSettings { it.copy(drawDist = idx) }
+                            }
+                        }
+                    }
+                    SectionLabel("Résolution automatique (fluidité)")
+                    FlowOptionRow {
+                        SlantedOptionButton("Activée", settings.autoDrs, "gfx_drs_on") { onUpdateSettings { it.copy(autoDrs = true) } }
+                        SlantedOptionButton("Désactivée", !settings.autoDrs, "gfx_drs_off") { onUpdateSettings { it.copy(autoDrs = false) } }
+                    }
+                }
+                1 -> {
+                    SectionLabel("Volume : ${(settings.volume * 100).roundToInt()}%")
+                    Slider(
+                        value = settings.volume,
+                        onValueChange = { v -> onUpdateSettings { it.copy(volume = v) } },
+                        valueRange = 0f..1f
+                    )
+                    SectionLabel("Sons")
+                    FlowOptionRow {
+                        SlantedOptionButton("Activés", settings.soundOn, "aud_on") { onUpdateSettings { it.copy(soundOn = true) } }
+                        SlantedOptionButton("Coupés", !settings.soundOn, "aud_off") { onUpdateSettings { it.copy(soundOn = false) } }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    SlantedOptionButton("À propos / Crédits", false, "credits_button") {
+                        onToggleCredits(true)
+                    }
+                }
+                else -> {
+                    SectionLabel("Sensibilité de la caméra : ${(settings.sens * 100).roundToInt()}%")
+                    Slider(
+                        value = settings.sens,
+                        onValueChange = { v -> onUpdateSettings { it.copy(sens = v) } },
+                        valueRange = 0.4f..2.0f
+                    )
+                    SectionLabel("Champ de vision : ${settings.fov.roundToInt()}°")
+                    Slider(
+                        value = settings.fov,
+                        onValueChange = { v -> onUpdateSettings { it.copy(fov = v) } },
+                        valueRange = 60f..100f
+                    )
+                    SectionLabel("Taille des boutons : ${(settings.btnScale * 100).roundToInt()}%")
+                    Slider(
+                        value = settings.btnScale,
+                        onValueChange = { v -> onUpdateSettings { it.copy(btnScale = v) } },
+                        valueRange = 0.7f..1.3f
+                    )
+                    SectionLabel("Opacité des boutons : ${(settings.btnOpacity * 100).roundToInt()}%")
+                    Slider(
+                        value = settings.btnOpacity,
+                        onValueChange = { v -> onUpdateSettings { it.copy(btnOpacity = v) } },
+                        valueRange = 0.3f..1.0f
+                    )
+                    SectionLabel("Aide à la visée")
+                    FlowOptionRow {
+                        SlantedOptionButton("Activée", settings.aimAssist, "ctl_aa_on") { onUpdateSettings { it.copy(aimAssist = true) } }
+                        SlantedOptionButton("Désactivée", !settings.aimAssist, "ctl_aa_off") { onUpdateSettings { it.copy(aimAssist = false) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        fontFamily = BarlowDisplayFont,
+        fontWeight = FontWeight.Black,
+        fontStyle = FontStyle.Italic,
+        fontSize = 12.sp,
+        color = AreneColors.CyanAccent
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FlowOptionRow(content: @Composable () -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun SlantedOptionButton(text: String, selected: Boolean, tag: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .clip(SlantedButtonShape(0.05f))
+            .background(if (selected) AreneColors.GoldYellow else AreneColors.CardViolet)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 9.dp)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontFamily = BarlowDisplayFont,
+            fontWeight = FontWeight.Black,
+            fontStyle = FontStyle.Italic,
+            fontSize = 13.sp,
+            color = if (selected) Color(0xFF1A0B4A) else Color.White
+        )
+    }
+}

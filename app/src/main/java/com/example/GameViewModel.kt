@@ -1,0 +1,363 @@
+package com.example
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.*
+import com.example.engine3d.AnimLibrary
+import com.example.engine3d.GlbLoader
+import com.example.engine3d.GlesRenderer
+import com.example.game.AudioEngine
+import com.example.game.GameSimulation
+import com.example.game.PrefStorage
+import com.example.lan.LanManager
+import com.example.lan.LanUiState
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import org.json.JSONObject
+
+data class MainUiState(
+    val screen: AppScreen = AppScreen.SPLASH,
+    val splashProgress: Float = 0f,
+    val splashStatus: String = "Préparation du lobby…",
+    val splashReady: Boolean = false,
+    val isPaused: Boolean = false,
+    val profile: ProfileState = ProfileState(),
+    val settings: SettingsState = SettingsState(),
+    val loadout: LoadoutConfig = LoadoutConfig(),
+    val matchCfg: MatchConfig = MatchConfig(),
+    val hud: HudUiState = HudUiState(),
+    val endResult: EndMatchResult? = null,
+    val loadingOverlayVisible: Boolean = false,
+    val loadingProgress: Float = 0f,
+    val loadingText: String = "",
+    val selectedCustTab: Int = 0, // 0=Tenue, 1=Arme, 2=Caméra
+    val selectedSetTab: Int = 0,  // 0=Graphismes, 1=Audio, 2=Commandes
+    val selectedWeaponCat: String = "Fusil",
+    val showCreditsDialog: Boolean = false
+)
+
+class GameViewModel(app: Application) : AndroidViewModel(app) {
+    private val storage = PrefStorage(app)
+    private val glbLoader = GlbLoader(app.assets)
+    private val animLibrary = AnimLibrary(app.assets)
+    val audio = AudioEngine(app)
+    val renderer = GlesRenderer(app.assets, glbLoader, animLibrary)
+    val simulation = GameSimulation(app.assets, glbLoader, audio, renderer)
+    val lanManager = LanManager(app)
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+    val lanState: StateFlow<LanUiState> = lanManager.state
+
+    private var simLoopJob: Job? = null
+
+    init {
+        val loaded = storage.load()
+        audio.masterVolume = loaded.settings.volume
+        audio.soundEnabled = loaded.settings.soundOn
+        simulation.loadout = loaded.loadout
+        simulation.settings = loaded.settings
+        simulation.matchCfg = loaded.matchCfg
+        simulation.profile = loaded.profile
+        simulation.thirdPersonCam = loaded.loadout.thirdPerson
+
+        _uiState.update {
+            it.copy(
+                profile = loaded.profile,
+                settings = loaded.settings,
+                loadout = loaded.loadout,
+                matchCfg = loaded.matchCfg,
+                selectedWeaponCat = GameCatalog.WEAPON_STATS[loaded.loadout.startWeapon].cat
+            )
+        }
+
+        renderer.snapshotProvider = { simulation.buildRenderSnapshot() }
+
+        simulation.onMatchEnded = { res ->
+            viewModelScope.launch {
+                val pf = simulation.profile
+                _uiState.update {
+                    it.copy(
+                        screen = AppScreen.RESULTS,
+                        profile = pf,
+                        endResult = res,
+                        isPaused = false
+                    )
+                }
+                persist()
+            }
+        }
+
+        lanManager.onMatchStartedByHost = { seed, bots, coop, roster ->
+            viewModelScope.launch {
+                val baseCfg = _uiState.value.matchCfg.copy(
+                    teamMode = if (coop) 1 else 0,
+                    totalPlayers = roster.size + bots
+                )
+                simulation.isLanMatch = true
+                simulation.isLanHost = (lanManager.state.value.role == "host")
+                simulation.lanBotFill = bots
+                simulation.lanRosterNames = roster.map { it.name }
+                launchMatchWithCfg(baseCfg)
+            }
+        }
+
+        lanManager.onNetworkPacket = { msg ->
+            handleLanPacket(msg)
+        }
+
+        runSplashPreload()
+        startSimulationTicker()
+    }
+
+    private fun runSplashPreload() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val preloadPaths = listOf(
+                GameCatalog.CHAR_MODELS[_uiState.value.loadout.charIndex].assetPath,
+                "models/props/chest.glb",
+                "models/props/jetpack.glb"
+            )
+            preloadPaths.forEachIndexed { idx, p ->
+                runCatching { glbLoader.load(p) }
+                val frac = 0.25f + 0.75f * (idx + 1).toFloat() / preloadPaths.size
+                _uiState.update { it.copy(splashProgress = frac) }
+            }
+            _uiState.update {
+                it.copy(
+                    splashProgress = 1f,
+                    splashStatus = "Prêt au combat",
+                    splashReady = true
+                )
+            }
+        }
+    }
+
+    private fun startSimulationTicker() {
+        simLoopJob?.cancel()
+        simLoopJob = viewModelScope.launch(Dispatchers.Default) {
+            var lastNs = System.nanoTime()
+            var uiAccum = 0f
+            while (isActive) {
+                val now = System.nanoTime()
+                val dt = ((now - lastNs) / 1e9f).coerceIn(0.001f, 0.05f)
+                lastNs = now
+
+                simulation.stepFrame(dt)
+                uiAccum += dt
+                if (uiAccum >= 0.032f && simulation.isRunning && !simulation.isPaused) {
+                    uiAccum = 0f
+                    val hud = simulation.buildHudState()
+                    _uiState.update { it.copy(hud = hud) }
+                }
+                delay(14)
+            }
+        }
+    }
+
+    fun dismissSplash() {
+        if (!_uiState.value.splashReady) return
+        audio.play("click", 0.6f)
+        _uiState.update { it.copy(screen = AppScreen.LOBBY) }
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        audio.play("click", 0.5f)
+        if (screen == AppScreen.LOBBY || screen == AppScreen.CUSTOMIZER || screen == AppScreen.SETTINGS) {
+            if (!simulation.isRunning) {
+                simulation.isLobbyPreview = true
+            }
+        }
+        if (screen == AppScreen.LAN) {
+            lanManager.setMenu()
+        }
+        _uiState.update { it.copy(screen = screen) }
+    }
+
+    fun handleBackPressed(): Boolean {
+        val st = _uiState.value
+        return when (st.screen) {
+            AppScreen.CUSTOMIZER, AppScreen.SETTINGS, AppScreen.MODES -> {
+                navigateTo(if (st.isPaused) AppScreen.LOBBY else AppScreen.LOBBY)
+                true
+            }
+            AppScreen.LAN -> {
+                lanManager.stopAll()
+                navigateTo(AppScreen.MODES)
+                true
+            }
+            AppScreen.IN_GAME -> {
+                togglePause()
+                true
+            }
+            AppScreen.RESULTS -> {
+                returnToLobbyFromMatch()
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun renameProfile(newName: String) {
+        val cleaned = newName.trim().take(16).ifBlank { "Joueur" }
+        _uiState.update { it.copy(profile = it.profile.copy(name = cleaned)) }
+        simulation.profile = _uiState.value.profile
+        persist()
+    }
+
+    fun updateSettings(transform: (SettingsState) -> SettingsState) {
+        val next = transform(_uiState.value.settings)
+        audio.masterVolume = next.volume
+        audio.soundEnabled = next.soundOn
+        audio.refreshVolumes()
+        simulation.settings = next
+        _uiState.update { it.copy(settings = next) }
+        persist()
+    }
+
+    fun updateLoadout(transform: (LoadoutConfig) -> LoadoutConfig) {
+        val next = transform(_uiState.value.loadout)
+        simulation.loadout = next
+        simulation.thirdPersonCam = next.thirdPerson
+        _uiState.update { it.copy(loadout = next) }
+        persist()
+    }
+
+    fun randomizeLook() {
+        fun <T> pick(list: List<T>): T = list[(Math.random() * list.size).toInt().coerceIn(0, list.lastIndex)]
+        val randLook = LookConfig(
+            top = if (Math.random() < 0.85) pick(GameCatalog.CLOTH_COLORS) else null,
+            bottom = if (Math.random() < 0.6) pick(GameCatalog.CLOTH_COLORS) else null,
+            shoes = if (Math.random() < 0.45) pick(GameCatalog.SHOE_COLORS) else null,
+            hair = if (Math.random() < 0.65) pick(GameCatalog.HAIR_COLORS) else null,
+            head = if (Math.random() < 0.4) pick(GameCatalog.CLOTH_COLORS) else null,
+            skin = if (Math.random() < 0.65) pick(GameCatalog.SKIN_COLORS) else null
+        )
+        val ch = (Math.random() * GameCatalog.CHAR_MODELS.size).toInt().coerceIn(0, GameCatalog.CHAR_MODELS.lastIndex)
+        updateLoadout { it.copy(charIndex = ch, look = randLook, color = randLook.top ?: it.color) }
+        audio.play("click", 0.55f)
+    }
+
+    fun resetLook() {
+        updateLoadout { it.copy(look = LookConfig(), color = GameCatalog.CLOTH_COLORS[0]) }
+        audio.play("click", 0.55f)
+    }
+
+    fun updateMatchConfig(transform: (MatchConfig) -> MatchConfig) {
+        val next = transform(_uiState.value.matchCfg)
+        simulation.matchCfg = next
+        _uiState.update { it.copy(matchCfg = next) }
+        persist()
+    }
+
+    fun setCustTab(tab: Int) {
+        audio.play("click", 0.45f)
+        _uiState.update { it.copy(selectedCustTab = tab) }
+    }
+
+    fun setSetTab(tab: Int) {
+        audio.play("click", 0.45f)
+        _uiState.update { it.copy(selectedSetTab = tab) }
+    }
+
+    fun setWeaponCategory(cat: String) {
+        audio.play("click", 0.45f)
+        _uiState.update { it.copy(selectedWeaponCat = cat) }
+    }
+
+    fun setShowCredits(show: Boolean) {
+        _uiState.update { it.copy(showCreditsDialog = show) }
+    }
+
+    fun onPlayOrResumeClicked() {
+        val st = _uiState.value
+        if (simulation.isRunning && st.isPaused) {
+            togglePause()
+            return
+        }
+        simulation.isLanMatch = false
+        launchMatchWithCfg(st.matchCfg)
+    }
+
+    private fun launchMatchWithCfg(cfg: MatchConfig) {
+        val st = _uiState.value
+        _uiState.update {
+            it.copy(
+                loadingOverlayVisible = true,
+                loadingProgress = 0.05f,
+                loadingText = "Préparation de la partie…"
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            simulation.startMatch(cfg, st.loadout, st.settings, st.profile) { prog, msg ->
+                _uiState.update { it.copy(loadingProgress = prog, loadingText = msg) }
+            }
+            val hud = simulation.buildHudState()
+            _uiState.update {
+                it.copy(
+                    screen = AppScreen.IN_GAME,
+                    loadingOverlayVisible = false,
+                    isPaused = false,
+                    hud = hud
+                )
+            }
+        }
+    }
+
+    fun togglePause() {
+        if (!simulation.isRunning) return
+        val nextPause = !simulation.isPaused
+        simulation.isPaused = nextPause
+        _uiState.update {
+            it.copy(
+                isPaused = nextPause,
+                screen = if (nextPause) AppScreen.LOBBY else AppScreen.IN_GAME
+            )
+        }
+    }
+
+    fun returnToLobbyFromMatch() {
+        simulation.isRunning = false
+        simulation.isPaused = false
+        simulation.isLobbyPreview = true
+        audio.setJetLoop(false)
+        audio.setPlaneLoop(false)
+        audio.stopAmbient()
+        lanManager.stopAll()
+        _uiState.update {
+            it.copy(
+                screen = AppScreen.LOBBY,
+                isPaused = false,
+                endResult = null
+            )
+        }
+    }
+
+    fun toggleThirdPerson() {
+        simulation.thirdPersonCam = !simulation.thirdPersonCam
+        updateLoadout { it.copy(thirdPerson = simulation.thirdPersonCam) }
+    }
+
+    fun toggleSoundQuick() {
+        updateSettings { it.copy(soundOn = !it.soundOn) }
+    }
+
+    private fun handleLanPacket(msg: JSONObject) {
+        // Basic LAN telemetry packet handler (damage/loot/chat relay hooks)
+        if (msg.optString("t") == "shot") {
+            audio.play("ar_shot", 0.4f)
+        }
+    }
+
+    private fun persist() {
+        val st = _uiState.value
+        storage.save(st.profile, st.settings, st.loadout, st.matchCfg)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        simLoopJob?.cancel()
+        lanManager.stopAll()
+        audio.release()
+    }
+}

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Arène Royale</string>
+    <string name="splash_title_top">ARÈNE</string>
+    <string name="splash_title_bottom">ROYALE</string>
+    <string name="splash_loading">Préparation du lobby…</string>
+    <string name="splash_tap">TOUCHE POUR JOUER</string>
+    <string name="splash_version">v8.2 · hors ligne</string>
+
+    <string name="tab_play">JOUER</string>
+    <string name="tab_custom">PERSONNALISER</string>
+    <string name="tab_settings">PARAMÈTRES</string>
+
+    <string name="btn_play">JOUER</string>
+    <string name="btn_resume">REPRENDRE</string>
+    <string name="btn_quit">QUITTER</string>
+    <string name="btn_back">‹ Retour</string>
+    <string name="btn_replay">REJOUER</string>
+    <string name="btn_lobby">LOBBY</string>
+
+    <string name="modes_title">MODES DE JEU</string>
+    <string name="cd_fire">Tirer</string>
+    <string name="cd_aim">Viser</string>
+    <string name="cd_reload">Recharger</string>
+    <string name="cd_swap">Changer d\'arme</string>
+    <string name="cd_grenade">Grenade</string>
+    <string name="cd_sprint">Sprinter</string>
+    <string name="cd_jump">Sauter / Jetpack</string>
+    <string name="cd_crouch">Accroupi / Couché</string>
+    <string name="cd_interact">Interagir / Ramasser</string>
+    <string name="cd_pause">Pause</string>
+    <string name="cd_camera">Caméra FPS / TPS</string>
+    <string name="cd_zoom">Changer zoom</string>
+    <string name="cd_breath">Retenir le souffle</string>
+    <string name="cd_profile">Modifier le profil</string>
+    <string name="cd_lan_qr">QR Code de connexion LAN</string>
+</resources>
