@@ -13,7 +13,7 @@ object GlesShaders {
         void main() {
             vDir = aPos;
             vec4 p = uProj * uViewRot * vec4(aPos, 1.0);
-            gl_Position = p.xyww;
+            gl_Position = vec4(p.xy, p.w * 0.999, p.w);
         }
     """.trimIndent()
 

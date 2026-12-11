@@ -217,8 +217,32 @@ fun ModesScreen(
             RuleRow("Vies / Mort") {
                 listOf(1 to "1 (BR)", 3 to "3", 5 to "5", 10 to "10", 0 to "∞").forEach { (lv, lbl) ->
                     SlantedOptionButton(lbl, matchCfg.lives == lv, "rule_lives_$lv") {
-                        onUpdateMatchCfg { it.copy(lives = lv) }
+                        onUpdateMatchCfg {
+                            it.copy(
+                                lives = lv,
+                                zoneEnabled = (lv == 1),
+                                customStartWeapons = (lv != 1)
+                            )
+                        }
                     }
+                }
+            }
+
+            RuleRow("Zone") {
+                SlantedOptionButton("Activée", matchCfg.zoneEnabled, "rule_zone_on") {
+                    onUpdateMatchCfg { it.copy(zoneEnabled = true) }
+                }
+                SlantedOptionButton("Désactivée", !matchCfg.zoneEnabled, "rule_zone_off") {
+                    onUpdateMatchCfg { it.copy(zoneEnabled = false) }
+                }
+            }
+
+            RuleRow("Armes départ") {
+                SlantedOptionButton("Base", !matchCfg.customStartWeapons, "rule_startw_base") {
+                    onUpdateMatchCfg { it.copy(customStartWeapons = false) }
+                }
+                SlantedOptionButton("Personnalisées", matchCfg.customStartWeapons, "rule_startw_custom") {
+                    onUpdateMatchCfg { it.copy(customStartWeapons = true) }
                 }
             }
 
@@ -353,92 +377,106 @@ fun LanScreen(
             Spacer(Modifier.width(80.dp))
         }
 
-        if (lanState.role == "menu") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally)
-            ) {
-                Button(
-                    onClick = onHostStart,
-                    shape = SlantedButtonShape(0.05f),
-                    colors = ButtonDefaults.buttonColors(containerColor = AreneColors.GoldYellow, contentColor = Color(0xFF1A0B4A)),
-                    modifier = Modifier.height(64.dp).width(220.dp).testTag("lan_host_button")
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val availWidth = maxWidth
+            val narrow = availWidth < 680.dp
+            if (lanState.role == "menu") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
                 ) {
-                    Text("CRÉER UNE SALLE", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 18.sp)
-                }
-                Button(
-                    onClick = onClientBrowse,
-                    shape = SlantedButtonShape(0.05f),
-                    colors = ButtonDefaults.buttonColors(containerColor = AreneColors.CyanAccent, contentColor = Color(0xFF10143A)),
-                    modifier = Modifier.height(64.dp).width(220.dp).testTag("lan_join_button")
-                ) {
-                    Text("REJOINDRE UNE SALLE", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 18.sp)
-                }
-            }
-        } else if (lanState.role == "host") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(20.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(lanState.statusText, color = AreneColors.CyanAccent, fontWeight = FontWeight.Bold)
-                    SectionLabel("Joueurs connectés (${lanState.roster.size})")
-                    lanState.roster.forEach { m ->
-                        Text("• ${m.name}", color = Color.White, fontSize = 14.sp)
-                    }
-                    SectionLabel("Bots supplémentaires")
-                    FlowOptionRow {
-                        (0..6).forEach { b ->
-                            SlantedOptionButton("$b", lanState.botFill == b, "lan_bot_$b") { onUpdateBots(b) }
-                        }
-                    }
-                    SectionLabel("Équipes")
-                    FlowOptionRow {
-                        SlantedOptionButton("Chacun pour soi", !lanState.coopMode, "lan_ffa") { onUpdateCoop(false) }
-                        SlantedOptionButton("Coop (même équipe)", lanState.coopMode, "lan_coop") { onUpdateCoop(true) }
+                    val btnW = minOf(220.dp, (availWidth - 20.dp) * 0.48f)
+                    Button(
+                        onClick = onHostStart,
+                        shape = SlantedButtonShape(0.05f),
+                        colors = ButtonDefaults.buttonColors(containerColor = AreneColors.GoldYellow, contentColor = Color(0xFF1A0B4A)),
+                        modifier = Modifier.height(64.dp).width(btnW).testTag("lan_host_button")
+                    ) {
+                        Text("CRÉER UNE SALLE", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = if (narrow) 15.sp else 18.sp)
                     }
                     Button(
-                        onClick = onLaunchMatch,
+                        onClick = onClientBrowse,
                         shape = SlantedButtonShape(0.05f),
-                        colors = ButtonDefaults.buttonColors(containerColor = AreneColors.HealthGreen, contentColor = Color(0xFF0A1F0E)),
-                        modifier = Modifier.height(54.dp).testTag("lan_launch_button")
+                        colors = ButtonDefaults.buttonColors(containerColor = AreneColors.CyanAccent, contentColor = Color(0xFF10143A)),
+                        modifier = Modifier.height(64.dp).width(btnW).testTag("lan_join_button")
                     ) {
-                        Text("▶ LANCER LA PARTIE", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 18.sp)
+                        Text("REJOINDRE UNE SALLE", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = if (narrow) 15.sp else 18.sp)
                     }
                 }
-
-                // QR & Join Code Column
-                Column(
-                    modifier = Modifier.width(240.dp).background(AreneColors.CardViolet, RoundedCornerShape(10.dp)).padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val qrBmp = remember(lanState.joinCode) {
-                        if (lanState.joinCode.isNotBlank()) QrGenerator.generateBitmap(lanState.joinCode, 280) else null
+            } else if (lanState.role == "host") {
+                val hostControls: @Composable (Modifier) -> Unit = { m ->
+                    Column(modifier = m, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(lanState.statusText, color = AreneColors.CyanAccent, fontWeight = FontWeight.Bold)
+                        SectionLabel("Joueurs connectés (${lanState.roster.size})")
+                        lanState.roster.forEach { member ->
+                            Text("• ${member.name}", color = Color.White, fontSize = 14.sp)
+                        }
+                        SectionLabel("Bots supplémentaires")
+                        FlowOptionRow {
+                            (0..6).forEach { b ->
+                                SlantedOptionButton("$b", lanState.botFill == b, "lan_bot_$b") { onUpdateBots(b) }
+                            }
+                        }
+                        SectionLabel("Équipes")
+                        FlowOptionRow {
+                            SlantedOptionButton("Chacun pour soi", !lanState.coopMode, "lan_ffa") { onUpdateCoop(false) }
+                            SlantedOptionButton("Coop (même équipe)", lanState.coopMode, "lan_coop") { onUpdateCoop(true) }
+                        }
+                        Button(
+                            onClick = onLaunchMatch,
+                            shape = SlantedButtonShape(0.05f),
+                            colors = ButtonDefaults.buttonColors(containerColor = AreneColors.HealthGreen, contentColor = Color(0xFF0A1F0E)),
+                            modifier = Modifier.height(54.dp).testTag("lan_launch_button")
+                        ) {
+                            Text("▶ LANCER LA PARTIE", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 18.sp)
+                        }
                     }
-                    qrBmp?.let { bmp ->
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "QR Code de connexion LAN",
-                            modifier = Modifier.size(160.dp).background(Color.White).padding(6.dp)
-                        )
-                    }
-                    Text(lanState.joinCode, fontSize = 11.sp, color = AreneColors.GoldYellow)
-                    OutlinedButton(
-                        onClick = {
-                            val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("Arène Royale LAN", lanState.joinCode))
-                            Toast.makeText(ctx, "Code copié !", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.testTag("lan_copy_code_button")
+                }
+                val qrPanel: @Composable (Modifier) -> Unit = { m ->
+                    Column(
+                        modifier = m.background(AreneColors.CardViolet, RoundedCornerShape(10.dp)).padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copier le code", fontSize = 12.sp)
+                        val qrBmp = remember(lanState.joinCode) {
+                            if (lanState.joinCode.isNotBlank()) QrGenerator.generateBitmap(lanState.joinCode, 280) else null
+                        }
+                        qrBmp?.let { bmp ->
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "QR Code de connexion LAN",
+                                modifier = Modifier.size(160.dp).background(Color.White).padding(6.dp)
+                            )
+                        }
+                        Text(lanState.joinCode, fontSize = 11.sp, color = AreneColors.GoldYellow)
+                        OutlinedButton(
+                            onClick = {
+                                val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cb.setPrimaryClip(ClipData.newPlainText("Arène Royale LAN", lanState.joinCode))
+                                Toast.makeText(ctx, "Code copié !", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.testTag("lan_copy_code_button")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copier le code", fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (narrow) {
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        hostControls(Modifier.fillMaxWidth())
+                        qrPanel(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        hostControls(Modifier.weight(1f))
+                        qrPanel(Modifier.width(240.dp))
                     }
                 }
             }
-        } else {
+        }
+        if (lanState.role != "menu" && lanState.role != "host") {
             // Client Browse + Direct Code
             Text(lanState.statusText, color = AreneColors.CyanAccent, fontWeight = FontWeight.Bold)
             lanState.errorText?.let { err ->

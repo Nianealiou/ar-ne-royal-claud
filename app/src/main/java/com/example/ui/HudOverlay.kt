@@ -1,15 +1,21 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
@@ -25,20 +31,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.GameCatalog
 import com.example.data.HudUiState
+import com.example.data.LeaderboardRowUi
 import com.example.data.SettingsState
 import com.example.game.PlayerInputState
 import kotlin.math.*
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HudOverlay(
     hud: HudUiState,
@@ -52,45 +64,77 @@ fun HudOverlay(
     var joyCenter by remember { mutableStateOf<Offset?>(null) }
     var joyKnob by remember { mutableStateOf(Offset.Zero) }
     var screenSize by remember { mutableStateOf(IntSize(1280, 720)) }
+    var showLeaderboard by remember { mutableStateOf(false) }
+    val density = LocalDensity.current.density.coerceAtLeast(1f)
+    val currentMode by rememberUpdatedState(hud.mode)
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { screenSize = it }
     ) {
-        // Multi-touch field: left zone = floating joystick, right zone = camera look drag
+        val compactH = maxHeight < 420.dp
+        val maxBtnHeight = (maxHeight - 155.dp).coerceAtLeast(165.dp)
+        val maxRightWidth = ((maxWidth - 240.dp) * 0.48f).coerceAtLeast(172.dp)
+        val effectiveBtnScale = minOf(
+            settings.btnScale,
+            maxBtnHeight / 210.dp,
+            maxRightWidth / 214.dp
+        ).coerceIn(0.60f, 1.30f)
+
+        val centerWidth = minOf(252.dp, (maxWidth - 360.dp).coerceAtLeast(192.dp))
+        val slotWidth = ((centerWidth - 20.dp) / 5f).coerceIn(34.dp, 46.dp)
+        val minimapSize = if (compactH) 80.dp else 98.dp
+        val controlsTopOffset = if (compactH) 94.dp else 112.dp
+        val joySize = if (compactH) 82.dp else 96.dp
+
+        // Multi-touch field: left zone = floating joystick (disabled in cargo plane), remaining/all = drag to aim
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
-                    var joyPtrId: Long? = null
-                    var lookPtrId: Long? = null
-                    var lookLast = Offset.Zero
+                .pointerInput(density) {
                     awaitEachGesture {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            for (chg in event.changes) {
-                                val pid = chg.id.value
-                                val pos = chg.position
-                                when (event.type) {
-                                    PointerEventType.Press -> {
-                                        if (chg.pressed && !chg.previousPressed) {
-                                            if (pos.x < screenSize.width * 0.42f && pos.y > screenSize.height * 0.2f && joyPtrId == null) {
-                                                joyPtrId = pid
-                                                joyCenter = pos
-                                                joyKnob = Offset.Zero
-                                            } else if (lookPtrId == null) {
-                                                lookPtrId = pid
-                                                lookLast = pos
-                                            }
+                        var joyPtrId: Long? = null
+                        var lookPtrId: Long? = null
+                        var lookLast = Offset.Zero
+                        val maxR = 46f * density
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                var anyPressed = false
+                                for (chg in event.changes) {
+                                    val pid = chg.id.value
+                                    val pos = chg.position
+                                    if (chg.pressed) anyPressed = true
+
+                                    if (chg.pressed && !chg.previousPressed && !chg.isConsumed) {
+                                        val allowJoy = pos.x < screenSize.width * 0.36f &&
+                                            pos.y > screenSize.height * 0.22f
+                                        if (allowJoy && joyPtrId == null) {
+                                            joyPtrId = pid
+                                            joyCenter = pos
+                                            joyKnob = Offset.Zero
+                                            chg.consume()
+                                        } else if (lookPtrId == null) {
+                                            lookPtrId = pid
+                                            lookLast = pos
+                                            chg.consume()
                                         }
-                                    }
-                                    PointerEventType.Move -> {
+                                    } else if (!chg.pressed) {
+                                        if (pid == joyPtrId) {
+                                            joyPtrId = null
+                                            joyCenter = null
+                                            joyKnob = Offset.Zero
+                                            input.moveX = 0f
+                                            input.moveZ = 0f
+                                        } else if (pid == lookPtrId) {
+                                            lookPtrId = null
+                                        }
+                                    } else {
                                         if (pid == joyPtrId) {
                                             val c = joyCenter ?: pos
                                             val dx = pos.x - c.x
                                             val dy = pos.y - c.y
-                                            val maxR = 110f
                                             val d = hypot(dx, dy).coerceAtLeast(1f)
                                             val cl = min(d, maxR)
                                             val kx = dx / d * cl
@@ -98,33 +142,48 @@ fun HudOverlay(
                                             joyKnob = Offset(kx, ky)
                                             input.moveX = (kx / maxR).coerceIn(-1f, 1f)
                                             input.moveZ = (ky / maxR).coerceIn(-1f, 1f)
+                                            chg.consume()
                                         } else if (pid == lookPtrId) {
                                             val dx = pos.x - lookLast.x
                                             val dy = pos.y - lookLast.y
                                             lookLast = pos
-                                            input.lookDeltaYaw += dx
-                                            input.lookDeltaPitch += dy
-                                        }
-                                    }
-                                    PointerEventType.Release -> {
-                                        if (!chg.pressed) {
-                                            if (pid == joyPtrId) {
-                                                joyPtrId = null
-                                                joyCenter = null
-                                                joyKnob = Offset.Zero
-                                                input.moveX = 0f
-                                                input.moveZ = 0f
-                                            } else if (pid == lookPtrId) {
-                                                lookPtrId = null
+                                            if (dx != 0f || dy != 0f) {
+                                                input.addLookDelta(dx / density, dy / density)
                                             }
+                                            chg.consume()
                                         }
                                     }
                                 }
+                                if (!anyPressed) break
                             }
+                        } finally {
+                            joyCenter = null
+                            joyKnob = Offset.Zero
+                            input.moveX = 0f
+                            input.moveZ = 0f
                         }
                     }
                 }
         )
+
+        // Cyan dash border while actively dodging
+        if (hud.isDodging) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(4.dp, AreneColors.CyanAccent.copy(alpha = 0.65f))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                AreneColors.CyanAccent.copy(alpha = 0.14f),
+                                Color.Transparent,
+                                Color.Transparent,
+                                AreneColors.CyanAccent.copy(alpha = 0.14f)
+                            )
+                        )
+                    )
+            )
+        }
 
         // Red damage vignette + directional damage indicator
         if (hud.damageFlashAlpha > 0.01f) {
@@ -166,7 +225,7 @@ fun HudOverlay(
                 fontSize = 18.sp,
                 modifier = Modifier.align(Alignment.Center).offset(x = 76.dp, y = (-76).dp)
             )
-        } else if (hud.mode == "normal" || hud.mode == "plane") {
+        } else if (hud.mode == "normal") {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val xCol = if (hud.crosshairRed) Color(0xFFFF3A3A) else Color.White.copy(alpha = 0.9f)
                 val gap = hud.crosshairGapDp.dp.toPx()
@@ -189,36 +248,93 @@ fun HudOverlay(
             )
         }
 
-        // Headshot FX Banner
-        if (hud.headshotBannerVisible) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 64.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(Icons.Default.Warning, contentDescription = "Headshot", tint = Color(0xFFFF3B3B), modifier = Modifier.size(34.dp))
-                Text(
-                    text = "HEADSHOT!",
-                    fontFamily = BarlowDisplayFont,
-                    fontWeight = FontWeight.Black,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 22.sp,
-                    color = Color(0xFFFF3B3B)
-                )
+        // Top-Center Banners (Toast, Kill Notification, Multi-Kill, Headshot Shattered Skull)
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .safeDrawingPadding()
+                .padding(top = 8.dp)
+                .widthIn(max = (maxWidth * 0.42f).coerceAtLeast(220.dp)),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            hud.toastMessage?.let { msg ->
+                Box(
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 14.dp, vertical = 5.dp)
+                ) {
+                    Text(text = msg, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
-        }
 
-        // Toast notification
-        hud.toastMessage?.let { msg ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 44.dp)
-                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 14.dp, vertical = 5.dp)
-            ) {
-                Text(text = msg, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            hud.killBannerText?.let { banner ->
+                Row(
+                    modifier = Modifier
+                        .clip(SlantedButtonShape(0.06f))
+                        .background(AreneColors.DeepViolet.copy(alpha = 0.88f))
+                        .border(1.5.dp, Color(hud.killBannerColor), SlantedButtonShape(0.06f))
+                        .padding(horizontal = 14.dp, vertical = 5.dp)
+                        .testTag("hud_kill_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (hud.killBannerSub == "HEADSHOT") {
+                        Image(
+                            painter = painterResource(R.drawable.ic_hud_skull),
+                            contentDescription = "Headshot",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = banner,
+                        color = Color(hud.killBannerColor),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            hud.multiKillText?.let { mk ->
+                Box(
+                    modifier = Modifier
+                        .clip(SlantedButtonShape(0.08f))
+                        .background(Brush.horizontalGradient(listOf(AreneColors.MagentaHot, AreneColors.GoldYellow)))
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("hud_multikill_banner")
+                ) {
+                    Text(
+                        text = mk,
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 18.sp,
+                        color = AreneColors.DeepViolet
+                    )
+                }
+            }
+
+            if (hud.headshotBannerVisible) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_hud_skull),
+                        contentDescription = "Crâne brisé",
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Text(
+                        text = "HEADSHOT!",
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 20.sp,
+                        color = Color(0xFFFF3B3B)
+                    )
+                }
             }
         }
 
@@ -227,7 +343,8 @@ fun HudOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .safeDrawingPadding()
-                .padding(start = 12.dp, top = 8.dp),
+                .padding(start = 10.dp, top = 8.dp)
+                .widthIn(max = maxWidth * 0.28f),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             hud.killFeed.forEach { entry ->
@@ -236,7 +353,7 @@ fun HudOverlay(
                         .background(AreneColors.DeepViolet.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    Text(entry.text, fontSize = 11.sp, color = Color(entry.colorHex), fontWeight = FontWeight.Bold)
+                    Text(entry.text, fontSize = 11.sp, color = Color(entry.colorHex), fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
         }
@@ -246,11 +363,11 @@ fun HudOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .safeDrawingPadding()
-                .padding(end = 10.dp, top = 8.dp),
+                .padding(end = 10.dp, top = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 HudChip("${hud.aliveCount} en vie")
                 HudChip("${hud.kills} élim.")
                 if (hud.teamScoreText.isNotBlank()) HudChip(hud.teamScoreText)
@@ -262,74 +379,147 @@ fun HudOverlay(
                             .background(AreneColors.MagentaDark.copy(alpha = 0.85f))
                             .padding(horizontal = 10.dp, vertical = 3.dp)
                     ) {
-                        Text(hud.zoneStatusText, fontSize = 12.sp, fontWeight = FontWeight.Black, color = Color.White)
+                        Text(hud.zoneStatusText, fontSize = 11.sp, fontWeight = FontWeight.Black, color = Color.White)
                     }
                 }
             }
-            MinimapCanvas(hud)
+            MinimapCanvas(hud, minimapSize)
         }
 
-        // Pause & Camera Toggle buttons (right upper)
-        Row(
+        // Pause, Camera & Live Classement Toggle buttons (right upper, cleanly below minimap)
+        Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .safeDrawingPadding()
-                .padding(end = 12.dp, top = 116.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(end = 10.dp, top = controlsTopOffset),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xCC18222A))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                    .clickable(onClick = onToggleCamera)
-                    .testTag("hud_camera_toggle"),
-                contentAlignment = Alignment.Center
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (hud.isThirdPerson) "TPS" else "FPS", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                if (hud.leaderboard.isNotEmpty()) {
+                    val myRank = hud.leaderboard.indexOfFirst { it.isLocalPlayer }.let { if (it >= 0) it + 1 else 1 }
+                    val topRow = hud.leaderboard.first()
+                    Row(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (showLeaderboard) AreneColors.CardViolet else Color(0xCC18222A))
+                            .border(
+                                1.5.dp,
+                                if (showLeaderboard) AreneColors.GoldYellow else Color.White.copy(alpha = 0.45f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { showLeaderboard = !showLeaderboard }
+                            .padding(horizontal = 10.dp)
+                            .testTag("hud_leaderboard_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Default.EmojiEvents, contentDescription = "Classement", tint = AreneColors.GoldYellow, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "#$myRank · ${topRow.name} (${topRow.kills})",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 118.dp)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xCC18222A))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleCamera)
+                        .testTag("hud_camera_toggle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(if (hud.isThirdPerson) "TPS" else "FPS", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xCC18222A))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onPause)
+                        .testTag("hud_pause_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Pause, contentDescription = "Pause", tint = Color.White, modifier = Modifier.size(22.dp))
+                }
             }
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xCC18222A))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                    .clickable(onClick = onPause)
-                    .testTag("hud_pause_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Pause, contentDescription = "Pause", tint = Color.White, modifier = Modifier.size(22.dp))
+
+            if (showLeaderboard && hud.leaderboard.isNotEmpty()) {
+                LiveLeaderboardCard(
+                    rows = hud.leaderboard,
+                    maxHeightDp = if (compactH) 150 else 210
+                )
             }
         }
 
-        // Floating Joystick Visual
-        val joyBasePos = joyCenter
-        if (joyBasePos != null) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawCircle(Color.White.copy(alpha = 0.25f), radius = 52.dp.toPx(), center = joyBasePos, style = Stroke(2.dp.toPx()))
-                drawCircle(Color.White.copy(alpha = 0.5f), radius = 22.dp.toPx(), center = joyBasePos + joyKnob)
+        // Floating Joystick Visual (available on ground & inside cargo plane)
+        run {
+            val joyBasePos = joyCenter
+            if (joyBasePos != null) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(Color.White.copy(alpha = 0.25f), radius = 50.dp.toPx(), center = joyBasePos, style = Stroke(2.dp.toPx()))
+                    drawCircle(Color.White.copy(alpha = 0.5f), radius = 21.dp.toPx(), center = joyBasePos + joyKnob)
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .navigationBarsPadding()
+                        .padding(start = 24.dp, bottom = if (compactH) 22.dp else 32.dp)
+                        .size(joySize)
+                        .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                )
             }
-        } else {
+        }
+
+        // Plane / Drop action prompt
+        if (hud.mode == "plane" || hud.mode == "drop") {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
+                    .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(start = 28.dp, bottom = 36.dp)
-                    .size(96.dp)
-                    .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-            )
+                    .padding(bottom = if (compactH) 120.dp else 138.dp)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(SlantedButtonShape(0.10f))
+                    .background(AreneColors.GoldYellow)
+                    .border(2.dp, Color.White, SlantedButtonShape(0.10f))
+                    .clickable { input.jumpEdge = true }
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+                    .testTag("hud_cargo_jump_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (hud.mode == "plane") "SAUTER DU CARGO" else "OUVRIR PARACHUTE",
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 15.sp,
+                    color = AreneColors.DeepViolet
+                )
+            }
         }
 
-        // Bottom Center HUD: Ammo, Slots, Shield & HP Bars, Stamina/Jetpack
+        // Bottom Center HUD: Ammo, Grenade selector, Slots (tap equip / long-press drop), Shield & HP Bars, Stamina/Jetpack
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 10.dp)
-                .width(260.dp),
+                .padding(bottom = 8.dp)
+                .width(centerWidth),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             if (hud.reloading) {
                 Box(modifier = Modifier.fillMaxWidth().height(5.dp).background(Color.Black.copy(alpha = 0.6f))) {
@@ -337,28 +527,60 @@ fun HudOverlay(
                 }
             }
 
-            if (hud.ammoText.isNotBlank()) {
-                Text(
-                    text = "${hud.ammoText}   •   Grenades: ${hud.nadesCount} (${hud.currentNadeName})",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (hud.ammoText.isNotBlank()) {
+                    Text(
+                        text = hud.ammoText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(AreneColors.DeepViolet.copy(alpha = 0.78f))
+                        .border(1.dp, Color(hud.currentNadeColor), RoundedCornerShape(6.dp))
+                        .clickable { input.cycleNadeEdge = true }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .testTag("hud_grenade_cycle")
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_hud_grenade),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "${hud.nadesCount} ${hud.currentNadeName}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
             }
 
-            // 5 Weapon Inventory Slots
+            // 5 Weapon Inventory Slots (Tap to equip, Long-Press slots 1..4 to drop)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 hud.slots.forEach { sl ->
                     Box(
                         modifier = Modifier
-                            .width(46.dp)
-                            .height(36.dp)
+                            .width(slotWidth)
+                            .height(if (compactH) 32.dp else 36.dp)
                             .background(AreneColors.DeepViolet.copy(alpha = if (sl.selected) 0.95f else 0.7f))
                             .border(
                                 width = if (sl.selected) 2.dp else 1.dp,
                                 color = if (sl.selected) AreneColors.GoldYellow else Color(sl.rarityColor)
                             )
-                            .clickable { input.slotRequest = sl.slotIdx }
+                            .combinedClickable(
+                                onClick = { input.slotRequest = sl.slotIdx },
+                                onLongClick = { if (sl.slotIdx > 0) input.dropSlotRequest = sl.slotIdx }
+                            )
                             .padding(2.dp)
                             .testTag("hud_slot_${sl.slotIdx}"),
                         contentAlignment = Alignment.Center
@@ -399,16 +621,76 @@ fun HudOverlay(
             }
         }
 
-        // Left Interact Prompt Button (when near chest or loot)
+        // Left-side Pump-to-Dodge ("Esquive") Button (above joystick; tap repeatedly to maintain L/R dash, consumes heavy stamina)
+        if (hud.mode == "normal") {
+            val canDodge = hud.stamina > 0.14f
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, bottom = if (compactH) 110.dp else 134.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .alpha(if (canDodge || hud.isDodging) 1f else 0.55f)
+                        .clip(CircleShape)
+                        .background(
+                            if (hud.isDodging) AreneColors.CyanAccent.copy(alpha = 0.42f)
+                            else AreneColors.DeepViolet.copy(alpha = 0.86f)
+                        )
+                        .border(
+                            2.dp,
+                            if (hud.isDodging) AreneColors.CyanAccent else Color.White.copy(alpha = 0.65f),
+                            CircleShape
+                        )
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                input.triggerDodgePump()
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val tracked = ev.changes.firstOrNull { it.id == down.id }
+                                    if (tracked == null || !tracked.pressed) {
+                                        tracked?.consume()
+                                        break
+                                    }
+                                    tracked.consume()
+                                }
+                            }
+                        }
+                        .testTag("hud_dodge_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_hud_dodge),
+                        contentDescription = "Esquive",
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                Text(
+                    text = "ESQUIVE",
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 9.sp,
+                    color = if (hud.isDodging) AreneColors.CyanAccent else Color.White.copy(alpha = 0.85f)
+                )
+            }
+        }
+
+        // Left Interact Prompt Button (placed to the right of Esquive so they never overlap)
         hud.interactPrompt?.let { prompt ->
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .navigationBarsPadding()
-                    .padding(start = 26.dp, bottom = 190.dp)
+                    .padding(start = 88.dp, bottom = if (compactH) 114.dp else 138.dp)
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(AreneColors.CardViolet.copy(alpha = 0.9f))
+                    .background(AreneColors.CardViolet.copy(alpha = 0.92f))
                     .border(2.dp, AreneColors.GoldYellow, RoundedCornerShape(12.dp))
                     .clickable { input.interactEdge = true }
                     .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -419,96 +701,135 @@ fun HudOverlay(
             }
         }
 
-        // Right-side Action Buttons
-        val btnScale = settings.btnScale
+        // Right-side Action Buttons (computed from clamped sizes so buttons NEVER overlap at any scale)
+        val btnScale = effectiveBtnScale
         val btnAlpha = settings.btnOpacity
+        val fireSz = max(58f, 84f * btnScale)
+        val mdSz = max(48f, 54f * btnScale)
+        val smSz = max(48f, 50f * btnScale)
+        val gap = 10f
+        val col1X = -(fireSz + gap)
+        val col2X = col1X - (mdSz + gap)
+        val row1Y = -(fireSz + gap)
+        val row2Y = row1Y - (smSz + gap)
+        val gridW = fireSz + gap + mdSz + gap + mdSz
+        val gridH = fireSz + gap + smSz + gap + smSz
+
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 24.dp)
+                .padding(end = 18.dp, bottom = 16.dp)
                 .alpha(btnAlpha)
-                .size((245 * btnScale).dp, (240 * btnScale).dp)
+                .size(gridW.dp, gridH.dp)
         ) {
-            // Fire Button
+            // Fire Button (continuous fire while held + supports dragging aim at the same time)
             HoldActionButton(
-                icon = Icons.Default.GpsFixed,
+                drawableRes = R.drawable.ic_hud_fire,
                 desc = "Tirer",
-                sizeDp = (88 * btnScale),
-                bg = AreneColors.MagentaHot.copy(alpha = 0.85f),
+                sizeDp = fireSz,
+                bg = AreneColors.MagentaHot.copy(alpha = 0.88f),
                 modifier = Modifier.align(Alignment.BottomEnd).testTag("hud_fire_button"),
+                onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
                 onPressChanged = { input.fireHeld = it }
             )
-            // Grenade Button (Hold to show arc, release to throw)
-            HoldActionButton(
-                icon = Icons.Default.BrightnessHigh,
-                desc = "Grenade",
-                sizeDp = (54 * btnScale),
-                bg = AreneColors.DeepViolet.copy(alpha = 0.78f),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-100 * btnScale).dp, y = (-6).dp).testTag("hud_grenade_button"),
-                onPressChanged = { pressed ->
-                    if (pressed) {
-                        input.grenadeAiming = true
-                    } else if (input.grenadeAiming) {
-                        input.grenadeAiming = false
-                        input.grenadeReleaseEdge = true
+            // Grenade Button (Hold to show arc + drag to aim, release to throw)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = col1X.dp, y = (-2).dp)
+            ) {
+                HoldActionButton(
+                    drawableRes = R.drawable.ic_hud_grenade,
+                    desc = "Grenade",
+                    sizeDp = mdSz,
+                    bg = AreneColors.DeepViolet.copy(alpha = 0.84f),
+                    modifier = Modifier.testTag("hud_grenade_button"),
+                    onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
+                    onPressChanged = { pressed ->
+                        if (pressed) {
+                            input.grenadeAiming = true
+                        } else if (input.grenadeAiming) {
+                            input.grenadeAiming = false
+                            input.grenadeReleaseEdge = true
+                        }
                     }
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .background(Color(hud.currentNadeColor), CircleShape)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "${hud.nadesCount}",
+                        color = Color.Black,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black
+                    )
                 }
-            )
+            }
             // Swap Weapon
             TapActionButton(
-                icon = Icons.Default.SwapHoriz,
+                drawableRes = R.drawable.ic_hud_swap,
                 desc = "Changer d'arme",
-                sizeDp = (54 * btnScale),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-4).dp, y = (-104 * btnScale).dp).testTag("hud_swap_button")
+                sizeDp = smSz,
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-((fireSz - smSz) * 0.5f)).dp, y = row1Y.dp).testTag("hud_swap_button")
             ) { input.swapEdge = true }
 
             // Reload
             TapActionButton(
-                icon = Icons.Default.Refresh,
+                drawableRes = R.drawable.ic_hud_reload,
                 desc = "Recharger",
-                sizeDp = (54 * btnScale),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-4).dp, y = (-170 * btnScale).dp).testTag("hud_reload_button")
+                sizeDp = smSz,
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-((fireSz - smSz) * 0.5f)).dp, y = row2Y.dp).testTag("hud_reload_button")
             ) { input.reloadEdge = true }
 
             // Aim / ADS
             HoldActionButton(
-                icon = Icons.Default.CenterFocusStrong,
+                drawableRes = R.drawable.ic_hud_aim,
                 desc = "Viser",
-                sizeDp = (52 * btnScale),
-                bg = AreneColors.CardViolet.copy(alpha = 0.85f),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-82 * btnScale).dp, y = (-104 * btnScale).dp).testTag("hud_aim_button"),
+                sizeDp = smSz,
+                bg = AreneColors.CardViolet.copy(alpha = 0.88f),
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row1Y.dp).testTag("hud_aim_button"),
+                onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
                 onPressChanged = { input.adsHeld = it }
             )
 
             // Sprint
             TapActionButton(
-                icon = Icons.Default.Bolt,
+                drawableRes = R.drawable.ic_hud_sprint,
                 desc = "Sprinter",
-                sizeDp = (50 * btnScale),
-                bg = Color(0xAA247EAE),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-82 * btnScale).dp, y = (-170 * btnScale).dp).testTag("hud_sprint_button")
+                sizeDp = smSz,
+                bg = if (input.sprintToggle) Color(0xDD32A8E8) else Color(0xAA247EAE),
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row2Y.dp).testTag("hud_sprint_button")
             ) { input.sprintToggle = !input.sprintToggle }
 
-            // Jump / Jetpack (Tap = jump / open chute, Hold = Jetpack!)
+            // Jump / Parachute / Jetpack (Tap = jump / open chute, Hold = Jetpack + drag to aim)
+            val jumpDrawable = when {
+                hud.mode == "drop" -> R.drawable.ic_hud_parachute
+                hud.mode == "normal" && hud.jetFuel < 0.96f -> R.drawable.ic_hud_jetpack
+                else -> R.drawable.ic_hud_jump
+            }
             HoldActionButton(
-                icon = Icons.Default.ArrowUpward,
+                drawableRes = jumpDrawable,
                 desc = if (hud.mode == "plane") "Sauter" else if (hud.mode == "drop") "Parachute" else "Saut / Jetpack",
-                sizeDp = (56 * btnScale),
-                bg = AreneColors.DeepViolet.copy(alpha = 0.8f),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-168 * btnScale).dp, y = (-72 * btnScale).dp).testTag("hud_jump_button"),
+                sizeDp = mdSz,
+                bg = AreneColors.DeepViolet.copy(alpha = 0.82f),
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col2X.dp, y = (-(smSz + gap + 2f)).dp).testTag("hud_jump_button"),
+                onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
                 onPressChanged = { pressed ->
                     if (pressed) input.jumpEdge = true
                     input.jetHeld = pressed
                 }
             )
 
-            // Crouch / Prone
+            // Crouch
             TapActionButton(
-                icon = Icons.Default.ArrowDownward,
+                drawableRes = R.drawable.ic_hud_crouch,
                 desc = "Accroupi",
-                sizeDp = (54 * btnScale),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-168 * btnScale).dp, y = (-4).dp).testTag("hud_crouch_button")
+                sizeDp = smSz,
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col2X.dp, y = (-2).dp).testTag("hud_crouch_button")
             ) { input.crouchEdge = true }
 
             // Scope Zoom & Breath Hold if in Scope
@@ -525,10 +846,89 @@ fun HudOverlay(
                         desc = "Souffle",
                         sizeDp = 48f,
                         bg = AreneColors.CyanAccent.copy(alpha = 0.7f),
-                        modifier = Modifier.align(Alignment.TopStart).offset(x = 56.dp).testTag("hud_scope_breath_button"),
+                        modifier = Modifier.align(Alignment.TopStart).offset(x = 54.dp).testTag("hud_scope_breath_button"),
                         onPressChanged = { input.breathHeld = it }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveLeaderboardCard(
+    rows: List<LeaderboardRowUi>,
+    maxHeightDp: Int
+) {
+    Column(
+        modifier = Modifier
+            .width(230.dp)
+            .heightIn(max = maxHeightDp.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xE6140A34))
+            .border(1.5.dp, AreneColors.CyanAccent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            .padding(8.dp)
+            .verticalScroll(rememberScrollState())
+            .testTag("hud_leaderboard_panel"),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "CLASSEMENT",
+                fontFamily = BarlowDisplayFont,
+                fontWeight = FontWeight.Black,
+                fontStyle = FontStyle.Italic,
+                fontSize = 12.sp,
+                color = AreneColors.GoldYellow
+            )
+            Text(
+                text = "K / M",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White.copy(alpha = 0.7f)
+            )
+        }
+        rows.forEachIndexed { idx, row ->
+            val bg = if (row.isLocalPlayer) AreneColors.GoldYellow.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(bg)
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "#${idx + 1}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        color = if (idx == 0) AreneColors.GoldYellow else AreneColors.CyanAccent
+                    )
+                    Text(
+                        text = row.name,
+                        fontSize = 11.sp,
+                        fontWeight = if (row.isLocalPlayer) FontWeight.Black else FontWeight.SemiBold,
+                        color = if (!row.alive) Color.White.copy(alpha = 0.45f) else if (row.isLocalPlayer) AreneColors.GoldYellow else Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "${row.kills}/${row.deaths}" + if (!row.alive) " ✕" else "",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (!row.alive) Color(0xFFFF7A7A) else Color.White
+                )
             }
         }
     }
@@ -540,14 +940,14 @@ private fun HudChip(text: String) {
         modifier = Modifier
             .clip(SlantedButtonShape(0.08f))
             .background(AreneColors.DeepViolet.copy(alpha = 0.8f))
-            .padding(horizontal = 10.dp, vertical = 3.dp)
+            .padding(horizontal = 9.dp, vertical = 2.dp)
     ) {
         Text(
             text = text,
             fontFamily = BarlowDisplayFont,
             fontWeight = FontWeight.Black,
             fontStyle = FontStyle.Italic,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             color = Color.White
         )
     }
@@ -558,7 +958,7 @@ private fun BarMeter(value: Float, maxVal: Float, brush: Brush) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(16.dp)
+            .height(15.dp)
             .clip(SlantedButtonShape(0.04f))
             .background(Color.Black.copy(alpha = 0.6f))
     ) {
@@ -573,7 +973,7 @@ private fun BarMeter(value: Float, maxVal: Float, brush: Brush) {
             fontFamily = BarlowDisplayFont,
             fontWeight = FontWeight.Black,
             fontStyle = FontStyle.Italic,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             color = Color.White,
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp)
         )
@@ -581,10 +981,10 @@ private fun BarMeter(value: Float, maxVal: Float, brush: Brush) {
 }
 
 @Composable
-private fun MinimapCanvas(hud: HudUiState) {
+private fun MinimapCanvas(hud: HudUiState, sizeDp: androidx.compose.ui.unit.Dp) {
     Canvas(
         modifier = Modifier
-            .size(100.dp)
+            .size(sizeDp)
             .clip(RoundedCornerShape(8.dp))
             .background(Color(0xAA0C1320))
             .border(2.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
@@ -620,7 +1020,8 @@ private fun MinimapCanvas(hud: HudUiState) {
 
 @Composable
 private fun TapActionButton(
-    icon: ImageVector,
+    icon: ImageVector? = null,
+    @DrawableRes drawableRes: Int? = null,
     desc: String,
     sizeDp: Float,
     bg: Color = AreneColors.DeepViolet.copy(alpha = 0.72f),
@@ -636,19 +1037,34 @@ private fun TapActionButton(
             .clickable(onClick = onTap),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = desc, tint = Color.White, modifier = Modifier.size((sizeDp * 0.45f).dp))
+        if (drawableRes != null) {
+            Image(
+                painter = painterResource(drawableRes),
+                contentDescription = desc,
+                modifier = Modifier.size((sizeDp * 0.58f).dp)
+            )
+        } else if (icon != null) {
+            Icon(icon, contentDescription = desc, tint = Color.White, modifier = Modifier.size((sizeDp * 0.45f).dp))
+        }
     }
 }
 
 @Composable
 private fun HoldActionButton(
-    icon: ImageVector,
+    icon: ImageVector? = null,
+    @DrawableRes drawableRes: Int? = null,
     desc: String,
     sizeDp: Float,
     bg: Color,
     modifier: Modifier = Modifier,
+    onDragDelta: ((Offset) -> Unit)? = null,
     onPressChanged: (Boolean) -> Unit
 ) {
+    val currentOnPressChanged by rememberUpdatedState(onPressChanged)
+    val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+    DisposableEffect(Unit) {
+        onDispose { currentOnPressChanged(false) }
+    }
     Box(
         modifier = modifier
             .size(sizeDp.dp.coerceAtLeast(48.dp))
@@ -657,19 +1073,40 @@ private fun HoldActionButton(
             .border(2.dp, Color.White.copy(alpha = 0.6f), CircleShape)
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    onPressChanged(true)
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        if (ev.changes.none { it.pressed }) {
-                            onPressChanged(false)
-                            break
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    var lastPos = down.position
+                    currentOnPressChanged(true)
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val tracked = ev.changes.firstOrNull { it.id == down.id }
+                            if (tracked == null || !tracked.pressed) {
+                                tracked?.consume()
+                                break
+                            }
+                            val delta = tracked.position - lastPos
+                            lastPos = tracked.position
+                            if (delta.x != 0f || delta.y != 0f) {
+                                currentOnDragDelta?.invoke(delta)
+                            }
+                            tracked.consume()
                         }
+                    } finally {
+                        currentOnPressChanged(false)
                     }
                 }
             },
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = desc, tint = Color.White, modifier = Modifier.size((sizeDp * 0.45f).dp))
+        if (drawableRes != null) {
+            Image(
+                painter = painterResource(drawableRes),
+                contentDescription = desc,
+                modifier = Modifier.size((sizeDp * 0.58f).dp)
+            )
+        } else if (icon != null) {
+            Icon(icon, contentDescription = desc, tint = Color.White, modifier = Modifier.size((sizeDp * 0.45f).dp))
+        }
     }
 }

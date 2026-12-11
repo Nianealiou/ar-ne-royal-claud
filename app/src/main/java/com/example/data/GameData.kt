@@ -152,7 +152,9 @@ data class MatchConfig(
     val teamSizes: List<Int> = listOf(2, 2, 2),
     val teamRule: Int = 0,       // 0=Combat, 1=Collecte, 2=Domination, 3=Vol
     val flagsCount: Int = 3,
-    val myTeam: Int = 0          // 0=A, 1=B, 2=C, -1=Aléatoire
+    val myTeam: Int = 0,         // 0=A, 1=B, 2=C, -1=Aléatoire
+    val zoneEnabled: Boolean = true,
+    val customStartWeapons: Boolean = false
 ) {
     val isRespawn: Boolean get() = lives != 1
 }
@@ -183,6 +185,16 @@ data class MinimapDot(
     val colorHex: Int,
     val isFlag: Boolean = false,
     val isChest: Boolean = false
+)
+
+data class LeaderboardRowUi(
+    val id: Int,
+    val name: String,
+    val team: Int,
+    val kills: Int,
+    val deaths: Int,
+    val alive: Boolean,
+    val isLocalPlayer: Boolean
 )
 
 data class HudUiState(
@@ -233,7 +245,13 @@ data class HudUiState(
     val mapMaxX: Float = 60f,
     val mapMinZ: Float = -60f,
     val mapMaxZ: Float = 60f,
-    val minimapDots: List<MinimapDot> = emptyList()
+    val minimapDots: List<MinimapDot> = emptyList(),
+    val isDodging: Boolean = false,
+    val killBannerText: String? = null,
+    val killBannerSub: String? = null,
+    val killBannerColor: Int = 0xFFFFFFFF.toInt(),
+    val multiKillText: String? = null,
+    val leaderboard: List<LeaderboardRowUi> = emptyList()
 )
 
 data class EndMatchResult(
@@ -248,7 +266,8 @@ data class EndMatchResult(
     val xpGained: Int,
     val leveledUp: Boolean,
     val newLevel: Int,
-    val isRespawnMode: Boolean
+    val isRespawnMode: Boolean,
+    val leaderboard: List<LeaderboardRowUi> = emptyList()
 )
 
 object GameCatalog {
@@ -299,7 +318,9 @@ object GameCatalog {
 
     val BOT_NAMES = listOf(
         "Raptor", "Vex", "Mako", "Echo", "Nova", "Blitz", "Jinx", "Orion",
-        "Kodiak", "Sable", "Viper", "Rogue", "Ghost", "Titan", "Zephyr", "Flint"
+        "Kodiak", "Sable", "Viper", "Rogue", "Ghost", "Titan", "Zephyr", "Flint",
+        "Kestrel", "Nyx", "Cobra", "Atlas", "Lynx", "Falcon", "Onyx", "Talon",
+        "Apex", "Shadow", "Volt", "Spark", "Spectre", "Kilo"
     )
 
     val WEAPON_STATS = listOf(

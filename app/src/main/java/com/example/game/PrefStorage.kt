@@ -82,18 +82,21 @@ class PrefStorage(context: Context) {
                 val sizes = if (tSz != null && tSz.length() == 3) {
                     listOf(tSz.getInt(0), tSz.getInt(1), tSz.getInt(2))
                 } else listOf(it.optInt("TA", 2), it.optInt("TB", 2), it.optInt("TC", 2))
+                val livesVal = it.optInt("LIVES", 1)
                 MatchConfig(
                     mapIndex = it.optInt("sel", 0).coerceIn(0, GameCatalog.MAPS.lastIndex),
                     totalPlayers = it.optInt("N", 6).coerceIn(2, 9),
                     teamMode = it.optInt("MODE", 0),
-                    lives = it.optInt("LIVES", 1),
+                    lives = livesVal,
                     timeLimitSec = it.optInt("TLIM", 0),
                     botDifficulty = it.optInt("BOTDIF", 1).coerceIn(0, 3),
                     numTeams = it.optInt("NTEAMS", 2).coerceIn(2, 3),
                     teamSizes = sizes,
                     teamRule = it.optInt("TMODE", 0).coerceIn(0, 3),
                     flagsCount = it.optInt("FLAGS", 3),
-                    myTeam = it.optInt("MYTEAM", 0)
+                    myTeam = it.optInt("MYTEAM", 0),
+                    zoneEnabled = it.optBoolean("ZONE", livesVal == 1),
+                    customStartWeapons = it.optBoolean("CUSTOMW", livesVal != 1)
                 )
             } ?: MatchConfig()
 
@@ -136,6 +139,7 @@ class PrefStorage(context: Context) {
                 put("LIVES", m.lives); put("TLIM", m.timeLimitSec); put("BOTDIF", m.botDifficulty)
                 put("NTEAMS", m.numTeams); put("teamSizes", JSONArray(m.teamSizes))
                 put("TMODE", m.teamRule); put("FLAGS", m.flagsCount); put("MYTEAM", m.myTeam)
+                put("ZONE", m.zoneEnabled); put("CUSTOMW", m.customStartWeapons)
             })
             prefs.edit().putString("state_json", root.toString()).apply()
         } catch (_: Exception) {

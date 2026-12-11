@@ -308,10 +308,12 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         if (!simulation.isRunning) return
         val nextPause = !simulation.isPaused
         simulation.isPaused = nextPause
+        val latestHud = if (nextPause) simulation.buildHudState() else _uiState.value.hud
         _uiState.update {
             it.copy(
                 isPaused = nextPause,
-                screen = if (nextPause) AppScreen.LOBBY else AppScreen.IN_GAME
+                screen = if (nextPause) AppScreen.LOBBY else AppScreen.IN_GAME,
+                hud = latestHud
             )
         }
     }

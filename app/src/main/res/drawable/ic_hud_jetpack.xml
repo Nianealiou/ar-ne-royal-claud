@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <!-- Twin jetpack cylinders -->
+    <path
+        android:fillColor="#CBD5E1"
+        android:pathData="M8.5,6.5 C8.5,5.0 14.5,5.0 14.5,6.5 L14.5,19.5 L8.5,19.5 Z M17.5,6.5 C17.5,5.0 23.5,5.0 23.5,6.5 L23.5,19.5 L17.5,19.5 Z" />
+    <!-- Center harness -->
+    <path
+        android:fillColor="#334155"
+        android:pathData="M13.5,9 L18.5,9 L18.5,16.5 L13.5,16.5 Z" />
+    <!-- Thruster flames -->
+    <path
+        android:fillColor="#F97316"
+        android:pathData="M9.0,19.5 L14.0,19.5 L11.5,29.5 Z M18.0,19.5 L23.0,19.5 L20.5,29.5 Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M10.2,19.5 L12.8,19.5 L11.5,25.5 Z M19.2,19.5 L21.8,19.5 L20.5,25.5 Z" />
+</vector>

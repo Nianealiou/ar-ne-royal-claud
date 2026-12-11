@@ -64,6 +64,10 @@ class Fighter(
     var dive: Boolean = false
     var jet: Boolean = false
     var jetFuel: Float = 1f
+    var jetEmptyLock: Boolean = false
+    var planeLocalX: Float = 0f
+    var planeLocalZ: Float = 2.5f
+    var planeJumpDelay: Float = 2f
     var stamina: Float = 1f
     var sprint: Boolean = false
     var ads: Float = 0f
@@ -101,6 +105,10 @@ class Fighter(
     var pose: ActorPose? = null
     var swingYaw: Float = 0f
     var swingPitch: Float = 0f
+    var lastFireSide: Int = 0
+    var dodgeActiveT: Float = 0f
+    var dodgeDir: Float = 1f
+    var dodgeOscT: Float = 0f
 
     fun activeWeaponSlot(): WeaponSlot? = inv.getOrNull(curSlot) ?: inv.firstOrNull { it != null }
     fun activeWeaponStat() = activeWeaponSlot()?.let { GameCatalog.WEAPON_STATS.getOrNull(it.w) }
@@ -175,6 +183,12 @@ class ParticleObj(
     val maxLife: Float
 )
 
+class SkullBreakObj(
+    val pos: Vec3,
+    var life: Float,
+    val maxLife: Float
+)
+
 class TeamBaseObj(
     val team: Int,
     val pos: Vec3,
@@ -230,6 +244,7 @@ data class RenderSceneSnapshot(
     val lobbyCharIndex: Int,
     val lobbyLook: LookConfig,
     val lobbyWeaponId: Int,
+    val lobbyDualPistol: Boolean,
     val lobbyOrbitYaw: Float,
     val lobbyOrbitZoom: Float,
     val lobbyFirePulse: Float,
@@ -255,5 +270,8 @@ data class RenderSceneSnapshot(
     val particles: List<ParticleObj>,
     val bases: List<TeamBaseObj>,
     val flags: List<FlagObj>,
-    val throwArcPoints: List<Vec3>
+    val throwArcPoints: List<Vec3>,
+    val throwArcEnd: Vec3?,
+    val throwArcNormal: Vec3?,
+    val skullBreaks: List<SkullBreakObj> = emptyList()
 )

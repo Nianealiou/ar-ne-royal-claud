@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <!-- Top rifle silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M5,10 L20,10 L22,8.5 L24.5,8.5 L24.5,11.5 L27,11.5 L27,13 L20,13 L18.5,16 L16.2,15.5 L16.8,13 L11,13 L10,16 L7.5,15.8 L8.2,13 L5,13 Z" />
+    <!-- Bottom pistol silhouette -->
+    <path
+        android:fillColor="#FFD23F"
+        android:pathData="M7,19.5 L21,19.5 L21,22 L15,22 L13.8,26.5 L11.2,26.2 L12.2,22 L7,22 Z" />
+    <!-- Swap arrow -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M24,16 L28,20 L24,24 L24,21.5 L19,21.5 L19,18.5 L24,18.5 Z" />
+</vector>

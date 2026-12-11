@@ -29,9 +29,28 @@ object BotAiController {
         val world = sim.world ?: return
 
         if (bot.mode == "plane") {
-            // Jump out along plane route randomly after passing start
-            if (sim.plane.t > sim.plane.dur * (0.2f + (bot.id % 5) * 0.12f)) {
-                sim.jumpFromPlane(bot)
+            if (sim.plane.t >= bot.planeJumpDelay) {
+                val dxL = -bot.planeLocalX
+                val dzL = -8.6f - bot.planeLocalZ
+                val distL = hypot(dxL, dzL).coerceAtLeast(0.01f)
+                val speed = 3.6f
+                val vxL = (dxL / distL) * speed
+                val vzL = (dzL / distL) * speed
+                bot.planeLocalX += vxL * dt
+                bot.planeLocalZ += vzL * dt
+                val cP = cos(sim.plane.yaw); val sP = sin(sim.plane.yaw)
+                val wx = vxL * cP + vzL * sP
+                val wz = -vxL * sP + vzL * cP
+                bot.vel.set(wx, 0f, wz)
+                bot.yaw = atan2(-wx, -wz)
+                sim.planeLocalToWorld(bot.planeLocalX, 3.03f, bot.planeLocalZ, bot.pos)
+                if (bot.planeLocalZ <= -8.15f) {
+                    sim.jumpFromPlane(bot)
+                }
+            } else {
+                bot.vel.set(0f, 0f, 0f)
+                bot.yaw = sim.plane.yaw
+                sim.planeLocalToWorld(bot.planeLocalX, 3.03f, bot.planeLocalZ, bot.pos)
             }
             return
         }

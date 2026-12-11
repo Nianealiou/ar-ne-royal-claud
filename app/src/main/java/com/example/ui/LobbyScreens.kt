@@ -5,9 +5,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
@@ -23,6 +26,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.*
@@ -67,28 +71,30 @@ fun LobbyHeader(
         )
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(AreneColors.DeepViolet.copy(alpha = 0.94f), Color.Transparent)))
-            .statusBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (!isPaused) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                HeaderTab("JOUER", activeScreen == AppScreen.LOBBY, "tab_play_button") {
-                    onSelectTab(AppScreen.LOBBY)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val compactHeader = maxWidth < 680.dp
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(AreneColors.DeepViolet.copy(alpha = 0.94f), Color.Transparent)))
+                .statusBarsPadding()
+                .padding(horizontal = if (compactHeader) 10.dp else 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!isPaused) {
+                Row(horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 2.dp else 4.dp)) {
+                    HeaderTab("JOUER", activeScreen == AppScreen.LOBBY, "tab_play_button", compactHeader) {
+                        onSelectTab(AppScreen.LOBBY)
+                    }
+                    HeaderTab("PERSONNALISER", activeScreen == AppScreen.CUSTOMIZER, "tab_custom_button", compactHeader) {
+                        onSelectTab(AppScreen.CUSTOMIZER)
+                    }
+                    HeaderTab("PARAMÈTRES", activeScreen == AppScreen.SETTINGS, "tab_settings_button", compactHeader) {
+                        onSelectTab(AppScreen.SETTINGS)
+                    }
                 }
-                HeaderTab("PERSONNALISER", activeScreen == AppScreen.CUSTOMIZER, "tab_custom_button") {
-                    onSelectTab(AppScreen.CUSTOMIZER)
-                }
-                HeaderTab("PARAMÈTRES", activeScreen == AppScreen.SETTINGS, "tab_settings_button") {
-                    onSelectTab(AppScreen.SETTINGS)
-                }
-            }
-        } else {
+            } else {
             Text(
                 text = "PAUSE",
                 fontFamily = BarlowDisplayFont,
@@ -141,16 +147,17 @@ fun LobbyHeader(
                 }
             }
         }
+        }
     }
 }
 
 @Composable
-private fun HeaderTab(label: String, selected: Boolean, tag: String, onClick: () -> Unit) {
+private fun HeaderTab(label: String, selected: Boolean, tag: String, compact: Boolean = false, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .defaultMinSize(minHeight = 48.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 10.dp)
             .testTag(tag),
         contentAlignment = Alignment.Center
     ) {
@@ -160,12 +167,12 @@ private fun HeaderTab(label: String, selected: Boolean, tag: String, onClick: ()
                 fontFamily = BarlowDisplayFont,
                 fontWeight = FontWeight.Black,
                 fontStyle = FontStyle.Italic,
-                fontSize = 16.sp,
+                fontSize = if (compact) 13.sp else 16.sp,
                 color = if (selected) AreneColors.GoldYellow else Color.White.copy(alpha = 0.72f)
             )
             if (selected) {
                 Spacer(Modifier.height(2.dp))
-                Box(modifier = Modifier.width(42.dp).height(3.dp).background(AreneColors.GoldYellow))
+                Box(modifier = Modifier.width(if (compact) 30.dp else 42.dp).height(3.dp).background(AreneColors.GoldYellow))
             }
         }
     }
@@ -177,6 +184,7 @@ fun LobbyScreen(
     loadout: LoadoutConfig,
     matchCfg: MatchConfig,
     isPaused: Boolean,
+    leaderboard: List<LeaderboardRowUi> = emptyList(),
     onSelectTab: (AppScreen) -> Unit,
     onRenameProfile: (String) -> Unit,
     onSelectMap: (Int) -> Unit,
@@ -190,7 +198,7 @@ fun LobbyScreen(
         BackHandler { onPlayOrResume() }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
@@ -200,6 +208,10 @@ fun LobbyScreen(
                 }
             }
     ) {
+        val rightCardWidth = minOf(268.dp, (maxWidth * 0.42f).coerceAtLeast(200.dp))
+        val squadWidth = minOf(184.dp, (maxWidth * 0.28f).coerceAtLeast(140.dp))
+        val mapBarMaxWidth = (maxWidth - squadWidth - 44.dp).coerceAtLeast(200.dp)
+
         LobbyHeader(
             activeScreen = AppScreen.LOBBY,
             profile = profile,
@@ -216,7 +228,7 @@ fun LobbyScreen(
                     .align(Alignment.TopStart)
                     .statusBarsPadding()
                     .padding(start = 14.dp, top = 66.dp)
-                    .width(184.dp),
+                    .width(squadWidth),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val allyCount = if (matchCfg.teamMode == 1) (matchCfg.teamSizes.getOrElse(matchCfg.myTeam.coerceAtLeast(0)) { 2 } - 1).coerceAtLeast(0) else 0
@@ -230,12 +242,14 @@ fun LobbyScreen(
                 }
             }
 
-            // Right Map Bar
+            // Right Map Bar (scrolls horizontally on narrow phones so it never overlaps squad list)
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 168.dp),
+                    .padding(end = 16.dp, bottom = 166.dp)
+                    .widthIn(max = mapBarMaxWidth)
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 GameCatalog.MAPS.forEach { m ->
@@ -271,8 +285,8 @@ fun LobbyScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 84.dp)
-                    .width(268.dp)
+                    .padding(end = 16.dp, bottom = 82.dp)
+                    .width(rightCardWidth)
                     .height(78.dp)
                     .clip(SlantedButtonShape(0.03f))
                     .background(AreneColors.CardViolet.copy(alpha = 0.94f))
@@ -313,6 +327,80 @@ fun LobbyScreen(
                 }
             }
         } else {
+            // Live Leaderboard Card in Pause overlay (centered with safe margins above Quit/Resume)
+            if (leaderboard.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(top = 36.dp, bottom = 76.dp, start = 20.dp, end = 20.dp)
+                        .widthIn(min = 260.dp, max = 420.dp)
+                        .heightIn(max = (maxHeight - 170.dp).coerceAtLeast(130.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xDE160A36))
+                        .border(2.dp, AreneColors.CyanAccent.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                        .verticalScroll(rememberScrollState())
+                        .testTag("pause_leaderboard_card"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "CLASSEMENT EN DIRECT",
+                            fontFamily = BarlowDisplayFont,
+                            fontWeight = FontWeight.Black,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 15.sp,
+                            color = AreneColors.GoldYellow
+                        )
+                        Text("ÉLIM. / MORTS", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AreneColors.CyanAccent)
+                    }
+                    leaderboard.forEachIndexed { idx, row ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (row.isLocalPlayer) AreneColors.GoldYellow.copy(alpha = 0.22f)
+                                    else Color.White.copy(alpha = 0.06f)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "#${idx + 1}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = if (idx == 0) AreneColors.GoldYellow else AreneColors.CyanAccent
+                                )
+                                Text(
+                                    text = row.name,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (row.isLocalPlayer) FontWeight.Black else FontWeight.SemiBold,
+                                    color = if (!row.alive) Color.White.copy(alpha = 0.45f) else if (row.isLocalPlayer) AreneColors.GoldYellow else Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "${row.kills} / ${row.deaths}" + if (!row.alive) " · KO" else "",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (!row.alive) Color(0xFFFF7A7A) else Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
             // Quit match button in Pause overlay
             Button(
                 onClick = onQuitMatch,
@@ -338,7 +426,7 @@ fun LobbyScreen(
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(end = 16.dp, bottom = 14.dp)
-                .width(268.dp)
+                .width(rightCardWidth)
                 .height(60.dp)
                 .testTag("play_resume_button")
         ) {

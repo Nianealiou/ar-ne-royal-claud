@@ -4,10 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.EndMatchResult
@@ -227,83 +231,162 @@ fun ResultsScreen(
             }
         }
 
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
-                .widthIn(max = 520.dp)
-                .padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .fillMaxSize()
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = if (result.win) "VICTOIRE ROYALE" else "ÉLIMINÉ",
-                fontFamily = BarlowDisplayFont,
-                fontWeight = FontWeight.Black,
-                fontStyle = FontStyle.Italic,
-                fontSize = 44.sp,
-                color = if (result.win) AreneColors.GoldYellow else Color.White
-            )
-            Text(
-                text = when {
-                    result.isRespawnMode -> if (result.win) "Match gagné" else "Match perdu"
-                    result.win -> "#1"
-                    else -> "#${result.rank}"
-                },
-                fontFamily = BarlowDisplayFont,
-                fontWeight = FontWeight.Black,
-                fontStyle = FontStyle.Italic,
-                fontSize = 30.sp,
-                color = AreneColors.CyanAccent
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatTile("${result.kills}", "éliminations")
-                if (result.isRespawnMode) {
-                    StatTile("${result.deaths}", "morts")
-                }
-                StatTile(result.scoreSummary, result.scoreLabel)
-                StatTile("${result.durationSec / 60}:${"%02d".format(result.durationSec % 60)}", "temps")
-                StatTile("+${result.xpGained}", "XP")
-            }
-            Spacer(Modifier.height(12.dp))
-            Box(
+            val compactH = maxHeight < 420.dp
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(12.dp)
-                    .background(Color.Black.copy(alpha = 0.5f))
+                    .widthIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val frac = (profile.xp.toFloat() / profile.xpForNext()).coerceIn(0f, 1f)
+                Text(
+                    text = if (result.win) "VICTOIRE ROYALE" else "ÉLIMINÉ",
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = if (compactH) 34.sp else 42.sp,
+                    color = if (result.win) AreneColors.GoldYellow else Color.White
+                )
+                Text(
+                    text = when {
+                        result.isRespawnMode -> if (result.win) "Match gagné" else "Match perdu"
+                        result.win -> "#1"
+                        else -> "#${result.rank}"
+                    },
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = if (compactH) 24.sp else 28.sp,
+                    color = AreneColors.CyanAccent
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatTile("${result.kills}", "éliminations")
+                    if (result.isRespawnMode) {
+                        StatTile("${result.deaths}", "morts")
+                    }
+                    StatTile(result.scoreSummary, result.scoreLabel)
+                    StatTile("${result.durationSec / 60}:${"%02d".format(result.durationSec % 60)}", "temps")
+                    StatTile("+${result.xpGained}", "XP")
+                }
+                Spacer(Modifier.height(10.dp))
                 Box(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(frac)
-                        .background(AreneColors.GoldYellow)
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = if (result.leveledUp) "NIVEAU ${result.newLevel} ATTEINT !" else "Niveau ${profile.level} · ${profile.xp}/${profile.xpForNext()} XP",
-                fontFamily = BarlowDisplayFont,
-                fontWeight = FontWeight.Black,
-                fontStyle = FontStyle.Italic,
-                fontSize = 15.sp,
-                color = AreneColors.GoldYellow
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = onReplay,
-                    shape = SlantedButtonShape(0.06f),
-                    colors = ButtonDefaults.buttonColors(containerColor = AreneColors.GoldYellow, contentColor = Color(0xFF1A0B4A)),
-                    modifier = Modifier.height(50.dp).testTag("result_replay_button")
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .background(Color.Black.copy(alpha = 0.5f))
                 ) {
-                    Text("REJOUER", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 20.sp)
+                    val frac = (profile.xp.toFloat() / profile.xpForNext()).coerceIn(0f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(frac)
+                            .background(AreneColors.GoldYellow)
+                    )
                 }
-                Button(
-                    onClick = onLobby,
-                    shape = RoundedCornerShape(4.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AreneColors.CardViolet, contentColor = Color.White),
-                    modifier = Modifier.height(50.dp).testTag("result_lobby_button")
-                ) {
-                    Text("LOBBY", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 16.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (result.leveledUp) "NIVEAU ${result.newLevel} ATTEINT !" else "Niveau ${profile.level} · ${profile.xp}/${profile.xpForNext()} XP",
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 14.sp,
+                    color = AreneColors.GoldYellow
+                )
+                if (result.leaderboard.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = if (compactH) 128.dp else 180.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AreneColors.CardViolet.copy(alpha = 0.85f))
+                            .border(1.5.dp, AreneColors.CyanAccent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(10.dp)
+                            .verticalScroll(rememberScrollState())
+                            .testTag("result_leaderboard_panel"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "CLASSEMENT FINAL",
+                                fontFamily = BarlowDisplayFont,
+                                fontWeight = FontWeight.Black,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 13.sp,
+                                color = AreneColors.GoldYellow
+                            )
+                            Text("ÉLIM. / MORTS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = AreneColors.CyanAccent)
+                        }
+                        result.leaderboard.forEachIndexed { idx, row ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(
+                                        if (row.isLocalPlayer) AreneColors.GoldYellow.copy(alpha = 0.22f)
+                                        else Color.White.copy(alpha = 0.06f)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "#${idx + 1}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = if (idx == 0) AreneColors.GoldYellow else AreneColors.CyanAccent
+                                    )
+                                    Text(
+                                        text = row.name,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (row.isLocalPlayer) FontWeight.Black else FontWeight.SemiBold,
+                                        color = if (row.isLocalPlayer) AreneColors.GoldYellow else Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "${row.kills} / ${row.deaths}" + if (!row.alive) " · KO" else "",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (!row.alive) Color(0xFFFF7A7A) else Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = onReplay,
+                        shape = SlantedButtonShape(0.06f),
+                        colors = ButtonDefaults.buttonColors(containerColor = AreneColors.GoldYellow, contentColor = Color(0xFF1A0B4A)),
+                        modifier = Modifier.height(48.dp).testTag("result_replay_button")
+                    ) {
+                        Text("REJOUER", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 18.sp)
+                    }
+                    Button(
+                        onClick = onLobby,
+                        shape = RoundedCornerShape(4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AreneColors.CardViolet, contentColor = Color.White),
+                        modifier = Modifier.height(48.dp).testTag("result_lobby_button")
+                    ) {
+                        Text("LOBBY", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 16.sp)
+                    }
                 }
             }
         }

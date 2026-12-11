@@ -141,12 +141,17 @@ class GlbRendererHelper {
         rootTransform: FloatArray,
         boneMatrices: FloatArray? = null,
         applyLookTint: Boolean = false,
-        overrideBaseColor: FloatArray? = null
+        overrideBaseColor: FloatArray? = null,
+        chestOpenAngle: Float = 0f,
+        openCargoDoor: Boolean = false,
+        alphaScale: Float = 1f
     ) {
         val nodeMats = Array(model.nodes.size) { FloatArray(16) }
+        val local = FloatArray(16)
+        val tmpRot = FloatArray(16)
         fun visit(idx: Int, parent: FloatArray) {
             val n = model.nodes[idx]
-            val local = FloatArray(16)
+            if (n.name == "Pistol") return
             if (n.hasMatrix && n.localMatrix != null) {
                 n.localMatrix.copyInto(local)
             } else {
@@ -155,6 +160,20 @@ class GlbRendererHelper {
                     n.localR.x, n.localR.y, n.localR.z, n.localR.w,
                     n.localS.x, n.localS.y, n.localS.z, local
                 )
+            }
+            if (chestOpenAngle != 0f && n.name == "Chest_Top") {
+                val qx = com.example.math.Quat().setFromAxisAngle(1f, 0f, 0f, -chestOpenAngle)
+                Mat4Util.composeTRS(0f, 0f, 0f, qx.x, qx.y, qx.z, qx.w, 1f, 1f, 1f, tmpRot)
+                val combined = FloatArray(16)
+                Mat4Util.mul(combined, 0, local, 0, tmpRot, 0)
+                combined.copyInto(local)
+            }
+            if (openCargoDoor && n.name == "door-hold-aft-pivot") {
+                val qz = com.example.math.Quat().setFromAxisAngle(0f, 0f, 1f, -1.45f)
+                Mat4Util.composeTRS(0f, 0f, 0f, qz.x, qz.y, qz.z, qz.w, 1f, 1f, 1f, tmpRot)
+                val combined = FloatArray(16)
+                Mat4Util.mul(combined, 0, local, 0, tmpRot, 0)
+                combined.copyInto(local)
             }
             Mat4Util.mul(nodeMats[idx], 0, parent, 0, local, 0)
             if (n.meshIndex >= 0) {
@@ -171,10 +190,12 @@ class GlbRendererHelper {
                 for (prim in mesh.primitives) {
                     ensureUploaded(prim, model.materials[prim.materialIndex])
                     val mat = model.materials[prim.materialIndex]
-                    if (overrideBaseColor != null) {
-                        GLES30.glUniform4fv(uBaseColorLoc, 1, overrideBaseColor, 0)
+                    val srcCol = overrideBaseColor ?: mat.baseColor
+                    if (alphaScale < 0.999f) {
+                        val tinted = floatArrayOf(srcCol[0], srcCol[1], srcCol[2], (srcCol[3] * alphaScale).coerceIn(0f, 1f))
+                        GLES30.glUniform4fv(uBaseColorLoc, 1, tinted, 0)
                     } else {
-                        GLES30.glUniform4fv(uBaseColorLoc, 1, mat.baseColor, 0)
+                        GLES30.glUniform4fv(uBaseColorLoc, 1, srcCol, 0)
                     }
                     GLES30.glUniform3f(
                         uEmissiveLoc,

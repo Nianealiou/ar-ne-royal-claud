@@ -1,0 +1,37 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="36dp"
+    android:height="36dp"
+    android:viewportWidth="36"
+    android:viewportHeight="36">
+    <!-- Radiating crack/burst aura -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF3B3B"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:pathData="M4.5,7.5 L9.0,10.5 M31.5,7.5 L27.0,10.5 M18,2.5 L18,6.2 M3.5,20.0 L7.2,19.5 M32.5,20.0 L28.8,19.5" />
+    <!-- Left shattered cranium fragment -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:strokeColor="#334155"
+        android:strokeWidth="1.0"
+        android:pathData="M16.8,6.5 L15.0,12.5 L17.4,16.5 L15.8,21.5 L13.0,21.5 L13.0,26.2 L16.2,26.2 L16.5,29.5 L11.5,29.0 L10.5,23.8 C7.8,22.0 6.5,19.0 6.8,15.4 C7.2,10.2 11.4,6.5 16.8,6.5 Z" />
+    <!-- Right shattered cranium fragment (offset slightly outward to look cracked open) -->
+    <path
+        android:fillColor="#F1F5F9"
+        android:strokeColor="#334155"
+        android:strokeWidth="1.0"
+        android:pathData="M19.8,6.8 C25.2,7.0 29.0,10.6 29.4,15.6 C29.7,19.2 28.4,22.2 25.6,23.9 L24.6,29.0 L19.4,29.5 L19.8,26.2 L23.0,26.2 L23.0,21.5 L19.6,21.5 L21.0,16.5 L18.4,12.5 Z" />
+    <!-- Glowing red eye sockets -->
+    <path
+        android:fillColor="#FF2E2E"
+        android:pathData="M12.2,15.8 A2.5,2.5 0 1,0 12.2,20.8 A2.5,2.5 0 1,0 12.2,15.8 Z M23.8,15.8 A2.5,2.5 0 1,0 23.8,20.8 A2.5,2.5 0 1,0 23.8,15.8 Z" />
+    <!-- Crosshair/lightning fracture bolt -->
+    <path
+        android:fillColor="#FFD23F"
+        android:pathData="M18.6,5.5 L16.2,12.2 L19.0,15.8 L16.6,22.8 L18.2,22.8 L20.8,15.5 L18.0,12.0 Z" />
+    <!-- Detached floating bone shards -->
+    <path
+        android:fillColor="#FFF1D6"
+        android:pathData="M10.5,5.0 L13.0,3.8 L13.6,6.2 Z M23.5,4.2 L26.0,5.2 L23.8,6.8 Z M7.0,27.0 L9.2,25.5 L9.8,28.2 Z M28.8,26.8 L26.8,25.5 L26.5,28.2 Z" />
+</vector>

@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
                             loadout = ui.loadout,
                             matchCfg = ui.matchCfg,
                             isPaused = ui.isPaused,
+                            leaderboard = ui.hud.leaderboard,
                             onSelectTab = viewModel::navigateTo,
                             onRenameProfile = viewModel::renameProfile,
                             onSelectMap = { id -> viewModel.updateMatchConfig { it.copy(mapIndex = id) } },

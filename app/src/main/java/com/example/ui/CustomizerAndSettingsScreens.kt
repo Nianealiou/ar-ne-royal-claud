@@ -46,7 +46,7 @@ fun CustomizerScreen(
     val avatarColor = Color((loadout.look.top ?: loadout.color) or 0xFF000000.toInt())
     var selectedPart by remember { mutableStateOf("top") }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
@@ -56,6 +56,7 @@ fun CustomizerScreen(
                 }
             }
     ) {
+        val rightPaneWidth = minOf(380.dp, (maxWidth - 156.dp).coerceAtLeast(220.dp))
         LobbyHeader(
             activeScreen = AppScreen.CUSTOMIZER,
             profile = profile,
@@ -104,7 +105,7 @@ fun CustomizerScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(top = 64.dp, end = 14.dp, bottom = 14.dp)
-                .width(380.dp)
+                .width(rightPaneWidth)
                 .fillMaxHeight()
                 .background(AreneColors.DeepViolet.copy(alpha = 0.84f), RoundedCornerShape(10.dp))
                 .padding(12.dp)
@@ -325,7 +326,8 @@ fun SettingsScreen(
 
     val avatarColor = Color((loadout.look.top ?: loadout.color) or 0xFF000000.toInt())
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val rightPaneWidth = minOf(380.dp, (maxWidth - 172.dp).coerceAtLeast(220.dp))
         LobbyHeader(
             activeScreen = AppScreen.SETTINGS,
             profile = profile,
@@ -372,7 +374,7 @@ fun SettingsScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(top = 64.dp, end = 14.dp, bottom = 14.dp)
-                .width(380.dp)
+                .width(rightPaneWidth)
                 .fillMaxHeight()
                 .background(AreneColors.DeepViolet.copy(alpha = 0.84f), RoundedCornerShape(10.dp))
                 .padding(12.dp)

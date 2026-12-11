@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import com.example.math.Vec3
 import java.util.Locale
@@ -27,6 +29,7 @@ class AudioEngine(private val context: Context) {
     private var planePlayer: MediaPlayer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile var masterVolume: Float = 0.8f
     @Volatile var soundEnabled: Boolean = true
@@ -57,7 +60,9 @@ class AudioEngine(private val context: Context) {
             "grenade_bounce", "step_dirt", "step_concrete", "step_gravel", "step_metal",
             "step_snow", "step_sand", "step_grass", "step_stone", "jump", "land",
             "knife", "hitmarker", "low_ammo", "click", "victory", "game_over",
-            "chest_open", "item_equip", "health", "ammo", "power_up", "hurt", "chute", "whoosh", "flame"
+            "chest_open", "item_equip", "health", "ammo", "power_up", "hurt", "chute", "whoosh", "flame",
+            "body_fall", "voice_headshot", "voice_double_kill", "voice_triple_kill",
+            "voice_quadra_kill", "voice_penta_kill", "voice_ten_kills"
         )
         core.forEach { loadSound(it) }
     }
@@ -150,12 +155,48 @@ class AudioEngine(private val context: Context) {
     }
 
     fun playHeadshotVoice() {
-        if (!soundEnabled || !ttsReady) return
-        try {
-            tts?.setPitch(0.82f)
-            tts?.setSpeechRate(0.95f)
-            tts?.speak("Headshot", TextToSpeech.QUEUE_FLUSH, null, "hs")
-        } catch (_: Exception) {
+        if (!soundEnabled) return
+        val id = loadedIds["voice_headshot"] ?: loadSound("voice_headshot")
+        if (id != 0) {
+            play("voice_headshot", 1.0f)
+        } else if (ttsReady) {
+            try {
+                tts?.setPitch(0.82f)
+                tts?.setSpeechRate(0.95f)
+                tts?.speak("Headshot", TextToSpeech.QUEUE_FLUSH, null, "hs")
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun playMultiKillVoice(kills: Int, delayMs: Long = 0L) {
+        if (!soundEnabled) return
+        val (sfx, text) = when (kills) {
+            2 -> "voice_double_kill" to "Double kill"
+            3 -> "voice_triple_kill" to "Triple kill"
+            4 -> "voice_quadra_kill" to "Quadra kill"
+            5 -> "voice_penta_kill" to "Penta kill"
+            10 -> "voice_ten_kills" to "Ten kills"
+            else -> return
+        }
+        val fire = Runnable {
+            if (!soundEnabled) return@Runnable
+            val id = loadedIds[sfx] ?: loadSound(sfx)
+            if (id != 0) {
+                play(sfx, 1.0f)
+            } else if (ttsReady) {
+                try {
+                    tts?.setPitch(0.86f)
+                    tts?.setSpeechRate(0.95f)
+                    tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "mk_$kills")
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (delayMs > 0L) {
+            mainHandler.postDelayed(fire, delayMs)
+        } else {
+            fire.run()
         }
     }
 
@@ -176,6 +217,7 @@ class AudioEngine(private val context: Context) {
     }
 
     fun release() {
+        mainHandler.removeCallbacksAndMessages(null)
         stopAmbient()
         setPlaneLoop(false)
         setJetLoop(false)
