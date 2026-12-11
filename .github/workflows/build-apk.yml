@@ -1,0 +1,84 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Compiler et publier l'APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Configurer Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Configurer le SDK Android
+        uses: android-actions/setup-android@v3
+
+      - name: Configurer Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Préparer la clé de signature debug
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -s debug.keystore.base64 ]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+            fi
+            if [ ! -f debug.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Compiler l'APK Android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk AreneRoyale.apk
+
+      - name: Sauvegarder l'APK en artefact Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: AreneRoyale-apk
+          path: AreneRoyale.apk
+          if-no-files-found: error
+
+      - name: Publier l'APK sur GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest AreneRoyale.apk --clobber
+            gh release edit latest \
+              --latest \
+              --notes "Dernier build APK depuis \`${{ github.ref_name }}\` (${{ github.sha }}). Téléchargez **AreneRoyale.apk** et ouvrez-le sur Android pour l'installer."
+          else
+            gh release create latest AreneRoyale.apk \
+              --latest \
+              --target "${{ github.sha }}" \
+              --title "Arène Royale — Dernier APK" \
+              --notes "Téléchargez **AreneRoyale.apk** ci-dessous et ouvrez-le sur Android pour l'installer."
+          fi
