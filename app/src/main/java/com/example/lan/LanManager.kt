@@ -552,7 +552,7 @@ class LanManager(private val context: Context) {
     fun launchHostedMatch() {
         val st = _state.value
         if (st.role != "host") return
-        if (!st.allReady || st.roster.isEmpty()) return
+        if (st.roster.size < 2 || !st.allReady) return
 
         val seed = System.currentTimeMillis()
         val humans = st.roster

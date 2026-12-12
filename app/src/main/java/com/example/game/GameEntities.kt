@@ -313,6 +313,7 @@ data class RenderSceneSnapshot(
     val lobbyOrbitYaw: Float,
     val lobbyOrbitZoom: Float,
     val lobbyFirePulse: Float,
+    val lobbyOffsetRight: Float = 0f,
     val fighters: List<RenderFighterSnap>,
     val localPlayerId: Int,
     val isThirdPerson: Boolean,

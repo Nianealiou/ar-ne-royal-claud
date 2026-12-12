@@ -140,11 +140,15 @@ class GlesRenderer(
         sunArr: FloatArray
     ) {
         val camDist = snap.lobbyOrbitZoom.coerceIn(2.6f, 6.5f)
-        val camX = sin(snap.lobbyOrbitYaw) * camDist
-        val camZ = cos(snap.lobbyOrbitYaw) * camDist
+        val sinY = sin(snap.lobbyOrbitYaw)
+        val cosY = cos(snap.lobbyOrbitYaw)
+        val shiftX = cosY * snap.lobbyOffsetRight
+        val shiftZ = -sinY * snap.lobbyOffsetRight
+        val camX = sinY * camDist + shiftX
+        val camZ = cosY * camDist + shiftZ
         val camY = 1.45f
         Mat4Util.perspective(38f, aspect, 0.1f, 160f, projMat)
-        Mat4Util.lookAt(camX, camY, camZ, 0f, 1.0f, 0f, 0f, 1f, 0f, viewMat)
+        Mat4Util.lookAt(camX, camY, camZ, shiftX, 1.0f, shiftZ, 0f, 1f, 0f, viewMat)
         Mat4Util.mul(viewProjMat, 0, projMat, 0, viewMat, 0)
 
         drawSky(topRgb, skyRgb, grRgb, sunArr, snap.timeSec)

@@ -140,6 +140,7 @@ class GameSimulation(
     var lobbyOrbitYaw = 0.25f
     var lobbyOrbitZoom = 3.8f
     var lobbyFirePulse = 0f
+    var lobbyOffsetRight = 0f
     var thirdPersonCam = false
 
     // LAN packet callbacks wired when LAN mode is active
@@ -2411,11 +2412,12 @@ class GameSimulation(
             drawDistance = drawDistances[settings.drawDist.coerceIn(0, 2)],
             lobbyCharIndex = loadout.charIndex,
             lobbyLook = loadout.look,
-            lobbyWeaponId = loadout.startWeapon,
+            lobbyWeaponId = if (loadout.startWeapon >= 0) loadout.startWeapon else loadout.meleeWeapon,
             lobbyDualPistol = loadout.dualPistol,
             lobbyOrbitYaw = lobbyOrbitYaw,
             lobbyOrbitZoom = lobbyOrbitZoom,
             lobbyFirePulse = lobbyFirePulse,
+            lobbyOffsetRight = lobbyOffsetRight,
             fighters = fighters.map { f ->
                 val fStat = f.activeWeaponStat()
                 RenderFighterSnap(

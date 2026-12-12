@@ -62,7 +62,7 @@ fun CustomizerScreen(
                 }
             }
     ) {
-        val rightPaneWidth = minOf(380.dp, (maxWidth - 156.dp).coerceAtLeast(220.dp))
+        val rightPaneWidth = minOf(320.dp, (maxWidth * 0.42f).coerceAtLeast(210.dp))
         LobbyHeader(
             activeScreen = AppScreen.CUSTOMIZER,
             profile = profile,
@@ -260,7 +260,7 @@ fun CharacterCustomizerContent(
                     val on = if (w.isMelee) loadout.meleeWeapon == w.id else loadout.startWeapon == w.id
                     Column(
                         modifier = Modifier
-                            .width(114.dp)
+                            .widthIn(min = 88.dp, max = 114.dp)
                             .background(
                                 when {
                                     on -> AreneColors.GoldYellow

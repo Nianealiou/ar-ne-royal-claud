@@ -197,11 +197,16 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     fun navigateTo(screen: AppScreen) {
         audio.play("click", 0.5f)
-        if (screen == AppScreen.LOBBY || screen == AppScreen.CUSTOMIZER || screen == AppScreen.SETTINGS || screen == AppScreen.LAN) {
+        if (screen == AppScreen.CUSTOMIZER || screen == AppScreen.LAN) {
+            simulation.isRunning = false
+            simulation.isPaused = false
+            simulation.isLobbyPreview = true
+        } else if (screen == AppScreen.LOBBY || screen == AppScreen.SETTINGS) {
             if (!simulation.isRunning) {
                 simulation.isLobbyPreview = true
             }
         }
+        simulation.lobbyOffsetRight = if (screen == AppScreen.CUSTOMIZER || screen == AppScreen.LAN) 0.28f else 0f
         if (screen == AppScreen.LAN) {
             val st = _uiState.value
             lanManager.bindLocalIdentity(clientId, st.profile, st.loadout)
@@ -971,6 +976,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         simulation.isRunning = false
         simulation.isPaused = false
         simulation.isLobbyPreview = true
+        simulation.lobbyOffsetRight = 0f
         simulation.isLanMatch = false
         simulation.isLanHost = false
         audio.setJetLoop(false)

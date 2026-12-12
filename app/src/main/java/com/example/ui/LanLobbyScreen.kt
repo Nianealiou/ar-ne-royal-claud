@@ -82,7 +82,7 @@ fun LanScreen(
         )
     val in3DRoom = (lanState.role == "host") || isClientInRoom
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .then(
@@ -99,9 +99,6 @@ fun LanScreen(
                 }
             }
     ) {
-        val leftPaneWidth = minOf(222.dp, (maxWidth * 0.28f).coerceAtLeast(168.dp))
-        val rightPaneWidth = minOf(352.dp, (maxWidth * 0.43f).coerceAtLeast(220.dp))
-
         // Top Bar: Back + Status + Refresh/Reconnect + Profile Rename Pill (transparent scrim for 3D readability)
         Row(
             modifier = Modifier
@@ -176,14 +173,13 @@ fun LanScreen(
             )
         }
 
-        // Body
+        // Body (computed inside safeDrawingPadding so camera cutouts & nav bars never push panels onto the 3D character)
         if (!in3DRoom) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(top = 64.dp, start = 16.dp, end = 16.dp, bottom = 14.dp)
+                    .safeDrawingPadding()
+                    .padding(top = 56.dp, start = 14.dp, end = 14.dp, bottom = 10.dp)
             ) {
                 if (lanState.role == "menu") {
                     LanRoleMenuBody(
@@ -203,7 +199,7 @@ fun LanScreen(
                 }
             }
         } else {
-            // Unified 3D Showcase Room Layout (Center 3D rotating character unobstructed!)
+            // Unified 3D Showcase Room Layout (Center 3D rotating character completely unobstructed!)
             val isHost = lanState.role == "host"
             val nHumans = lanState.roster.size
             val botsAdded = if (lanState.roomCfg.teamMode == 1) {
@@ -216,14 +212,20 @@ fun LanScreen(
                 if (lanState.soloNoBots) 0 else (lanState.roomCfg.totalPlayers - nHumans).coerceAtLeast(0)
             }
 
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(top = 54.dp, start = 8.dp, end = 8.dp, bottom = 8.dp)
+            ) {
+                val safeLeftWidth = minOf(176.dp, (maxWidth * 0.24f).coerceAtLeast(136.dp))
+                val safeRightWidth = minOf(288.dp, (maxWidth * 0.38f).coerceAtLeast(198.dp))
+
             // Left Side: Synchronized Player Roster + Exact Lobby Inventory Dock
             Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(top = 62.dp, start = 12.dp, bottom = 10.dp)
-                    .width(leftPaneWidth)
+                    .width(safeLeftWidth)
                     .fillMaxHeight(),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
@@ -232,9 +234,9 @@ fun LanScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 220.dp)
+                        .heightIn(max = 200.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(AreneColors.DeepViolet.copy(alpha = 0.84f))
+                        .background(AreneColors.DeepViolet.copy(alpha = 0.74f))
                         .border(1.2.dp, AreneColors.GoldYellow.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -283,20 +285,17 @@ fun LanScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(top = 62.dp, end = 12.dp, bottom = 10.dp)
-                    .width(rightPaneWidth)
+                    .width(safeRightWidth)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(AreneColors.DeepViolet.copy(alpha = 0.86f))
+                    .background(AreneColors.DeepViolet.copy(alpha = 0.74f))
                     .border(
                         1.2.dp,
                         if (isHost) AreneColors.GoldYellow.copy(alpha = 0.45f) else AreneColors.CyanAccent.copy(alpha = 0.45f),
                         RoundedCornerShape(10.dp)
                     )
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (isHost) {
                     // Host Tab Switcher (Configuration / Personnage / QR & Code)
@@ -349,13 +348,18 @@ fun LanScreen(
                         }
                     }
 
-                    // Host Bottom Ready + Launch Gate
+                    // Host Bottom Ready + Launch Gate (requires at least 2 players & all ready)
                     val readyCount = lanState.roster.count { it.ready }
-                    val canLaunch = lanState.roster.isNotEmpty() && lanState.allReady
+                    val hasOtherPlayer = lanState.roster.size >= 2
+                    val canLaunch = hasOtherPlayer && lanState.allReady
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (!canLaunch) {
                             Text(
-                                text = "En attente que tous soient Prêt ($readyCount/${lanState.roster.size})",
+                                text = if (!hasOtherPlayer) {
+                                    "En attente d'au moins 1 autre joueur (1/2+)"
+                                } else {
+                                    "En attente que tous soient Prêt ($readyCount/${lanState.roster.size})"
+                                },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color(0xFFFF8A80)
@@ -482,6 +486,7 @@ fun LanScreen(
                         }
                     }
                 }
+            }
             }
         }
 
