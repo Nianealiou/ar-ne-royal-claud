@@ -36,7 +36,10 @@ class BotAiState(
     var wantChestIdx: Int = -1,
     var nadeT: Float = 7f,
     var jumpReq: Boolean = false,
-    var crouchReq: Boolean = false
+    var crouchReq: Boolean = false,
+    var avoidDir: Float = 0f,
+    var avoidT: Float = 0f,
+    var jetBoostT: Float = 0f
 )
 
 class Fighter(
@@ -113,6 +116,10 @@ class Fighter(
     var dodgeActiveT: Float = 0f
     var dodgeDir: Float = 1f
     var dodgeOscT: Float = 0f
+    var lastEmptyClickMs: Long = 0L
+    var lastFlameSfxMs: Long = 0L
+    var inWater: Boolean = false
+    var waterSplashT: Float = 0f
 
     fun activeWeaponSlot(): WeaponSlot? = inv.getOrNull(curSlot) ?: inv.firstOrNull { it != null }
     fun activeWeaponStat() = activeWeaponSlot()?.let { GameCatalog.WEAPON_STATS.getOrNull(it.w) }
@@ -168,7 +175,8 @@ class RocketObj(
     val dmg: Float,
     val radius: Float,
     val gravity: Float,
-    var life: Float = 4f
+    var life: Float = 4f,
+    val isFlare: Boolean = false
 )
 
 class TracerObj(
@@ -185,7 +193,8 @@ class ParticleObj(
     val colorHex: Int,
     val size: Float,
     var life: Float,
-    val maxLife: Float
+    val maxLife: Float,
+    val gravity: Float = 10f
 )
 
 class SkullBreakObj(
@@ -239,6 +248,7 @@ class CargoPlaneState {
 
 data class RenderFighterSnap(
     val id: Int,
+    val team: Int,
     val color: Int,
     val charIndex: Int,
     val look: LookConfig,
@@ -270,7 +280,7 @@ data class RenderChestSnap(val pos: Vec3, val yaw: Float, val open: Boolean, val
 data class RenderLootSnap(val kind: String, val weaponId: Int, val pos: Vec3, val age: Float)
 data class RenderNadeSnap(val typeId: Int, val pos: Vec3)
 data class RenderCloudSnap(val pos: Vec3, val typeId: Int, val radius: Float, val life: Float, val maxLife: Float)
-data class RenderRocketSnap(val pos: Vec3)
+data class RenderRocketSnap(val pos: Vec3, val isFlare: Boolean = false)
 data class RenderTracerSnap(val start: Vec3, val end: Vec3, val colorHex: Int, val life: Float, val maxLife: Float)
 data class RenderParticleSnap(val pos: Vec3, val colorHex: Int, val size: Float, val life: Float, val maxLife: Float)
 data class RenderBaseSnap(val team: Int, val pos: Vec3)
@@ -282,6 +292,7 @@ data class RenderZoneSnap(val active: Boolean, val center: Vec3, val r: Float)
 data class RenderSceneSnapshot(
     val isLobby: Boolean,
     val mapIndex: Int,
+    val teamMode: Int = 0,
     val timeSec: Float,
     val camPos: Vec3,
     val camYaw: Float,

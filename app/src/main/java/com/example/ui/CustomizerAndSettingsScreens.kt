@@ -204,18 +204,46 @@ fun CustomizerScreen(
                         }
                     }
 
-                    SectionLabel("Arme de départ")
+                    val isMeleeCat = selectedWeaponCat == "Couteau"
+                    SectionLabel(if (isMeleeCat) "Arme corps à corps" else "Arme de départ")
                     val weaponsInCat = GameCatalog.WEAPON_STATS.filter { it.cat == selectedWeaponCat }
                     FlowOptionRow {
+                        SlantedOptionButton(
+                            text = "Vide (Déséquipée)",
+                            selected = if (isMeleeCat) loadout.meleeWeapon < 0 else loadout.startWeapon < 0,
+                            tag = if (isMeleeCat) "weapon_unequip_melee" else "weapon_unequip_primary"
+                        ) {
+                            onUpdateLoadout { ld ->
+                                if (isMeleeCat) ld.copy(meleeWeapon = -1)
+                                else ld.copy(startWeapon = -1, dualPistol = false)
+                            }
+                        }
                         weaponsInCat.forEach { w ->
-                            val on = loadout.startWeapon == w.id
+                            val unlocked = GameCatalog.isWeaponUnlocked(w.id, profile.level)
+                            val reqLv = GameCatalog.weaponUnlockLevel(w.id)
+                            val on = if (w.isMelee) loadout.meleeWeapon == w.id else loadout.startWeapon == w.id
                             Column(
                                 modifier = Modifier
-                                    .width(106.dp)
-                                    .background(if (on) AreneColors.GoldYellow else AreneColors.CardViolet)
-                                    .border(width = 2.dp, color = Color(w.rarityColorHex))
-                                    .clickable {
-                                        onUpdateLoadout { it.copy(startWeapon = w.id) }
+                                    .width(114.dp)
+                                    .background(
+                                        when {
+                                            on -> AreneColors.GoldYellow
+                                            unlocked -> AreneColors.CardViolet
+                                            else -> Color(0x66140A30)
+                                        }
+                                    )
+                                    .border(
+                                        width = 2.dp,
+                                        color = if (unlocked) Color(w.rarityColorHex) else Color.White.copy(alpha = 0.22f)
+                                    )
+                                    .clickable(enabled = unlocked) {
+                                        onUpdateLoadout { ld ->
+                                            if (w.isMelee) ld.copy(meleeWeapon = w.id)
+                                            else ld.copy(
+                                                startWeapon = w.id,
+                                                dualPistol = ld.dualPistol && w.cat == "Pistolet"
+                                            )
+                                        }
                                     }
                                     .padding(8.dp)
                                     .testTag("weapon_card_${w.id}")
@@ -226,20 +254,24 @@ fun CustomizerScreen(
                                     fontWeight = FontWeight.Black,
                                     fontStyle = FontStyle.Italic,
                                     fontSize = 12.sp,
-                                    color = if (on) Color(0xFF1A0B4A) else Color.White,
+                                    color = if (on) Color(0xFF1A0B4A) else if (unlocked) Color.White else Color.White.copy(alpha = 0.55f),
                                     maxLines = 2
                                 )
                                 Text(
-                                    text = "DMG ${w.dmg.toInt()} · ${if (w.isMelee) "CAC" else "${w.mag}"}",
+                                    text = if (unlocked) {
+                                        "DMG ${w.dmg.toInt()} · ${if (w.isMelee) "CAC" else "${w.mag}"}"
+                                    } else {
+                                        "🔒 Niv. $reqLv · DMG ${w.dmg.toInt()}"
+                                    },
                                     fontSize = 10.sp,
-                                    color = if (on) Color(0xFF1A0B4A) else AreneColors.CyanAccent
+                                    color = if (on) Color(0xFF1A0B4A) else if (unlocked) AreneColors.CyanAccent else Color(0xFFFFB74D)
                                 )
                             }
                         }
                     }
 
-                    val curW = GameCatalog.WEAPON_STATS[loadout.startWeapon]
-                    if (curW.cat == "Pistolet") {
+                    val curW = GameCatalog.WEAPON_STATS.getOrNull(loadout.startWeapon)
+                    if (curW?.cat == "Pistolet") {
                         SectionLabel("Double pistolet")
                         FlowOptionRow {
                             SlantedOptionButton("Simple", !loadout.dualPistol, "dual_off") {
@@ -251,21 +283,39 @@ fun CustomizerScreen(
                         }
                     }
 
-                    SectionLabel("Grenades de départ (3 emplacements)")
-                    loadout.nades.forEachIndexed { slotIdx, typeId ->
-                        Text("Slot ${slotIdx + 1}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                    SectionLabel("Grenades de départ (${loadout.nades.size}/${GameCatalog.MAX_NADES})")
+                    if (loadout.nades.isNotEmpty()) {
                         FlowOptionRow {
-                            GameCatalog.GRENADES.forEach { g ->
+                            loadout.nades.forEachIndexed { idx, nId ->
+                                val gDef = GameCatalog.GRENADES.getOrElse(nId) { GameCatalog.GRENADES[1] }
                                 SlantedOptionButton(
-                                    text = g.name,
-                                    selected = typeId == g.id,
-                                    tag = "nade_${slotIdx}_${g.id}"
+                                    text = "${gDef.name} ✕",
+                                    selected = true,
+                                    tag = "nade_remove_$idx"
                                 ) {
                                     onUpdateLoadout { ld ->
                                         val next = ld.nades.toMutableList()
-                                        next[slotIdx] = g.id
+                                        if (idx in next.indices) next.removeAt(idx)
                                         ld.copy(nades = next)
                                     }
+                                }
+                            }
+                        }
+                    } else {
+                        Text("Aucune grenade équipée", fontSize = 11.sp, color = Color.White.copy(alpha = 0.65f))
+                    }
+                    FlowOptionRow {
+                        GameCatalog.GRENADES.forEach { g ->
+                            val unlocked = GameCatalog.isGrenadeUnlocked(g.id, profile.level)
+                            val reqLv = GameCatalog.grenadeUnlockLevel(g.id)
+                            val canAdd = unlocked && loadout.nades.size < GameCatalog.MAX_NADES
+                            SlantedOptionButton(
+                                text = if (unlocked) "+ ${g.name}" else "🔒 ${g.name} (Niv.$reqLv)",
+                                selected = false,
+                                tag = "nade_add_${g.id}"
+                            ) {
+                                if (canAdd) {
+                                    onUpdateLoadout { ld -> ld.copy(nades = ld.nades + g.id) }
                                 }
                             }
                         }

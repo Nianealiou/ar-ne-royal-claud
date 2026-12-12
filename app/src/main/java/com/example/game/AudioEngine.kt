@@ -55,11 +55,11 @@ class AudioEngine(private val context: Context) {
     private fun preloadEssential() {
         val core = listOf(
             "ar_shot", "ar_burst", "pistol_shot", "pistol_silenced", "shotgun_shot",
-            "sniper_shot", "cannon", "laser_shot", "plasma_shot", "ray_gun",
+            "sniper_shot", "cannon", "laser_shot", "plasma_shot", "ray_gun", "flare_shot",
             "ar_reload", "pistol_reload", "shotgun_rack", "hit_concrete", "hit_metal",
             "hit_wood", "ricochet", "flyby", "explosion", "explosion_big", "grenade_pin",
             "grenade_bounce", "step_dirt", "step_concrete", "step_gravel", "step_metal",
-            "step_snow", "step_sand", "step_grass", "step_stone", "jump", "land",
+            "step_snow", "step_sand", "step_grass", "step_stone", "step_water", "jump", "land",
             "knife", "hitmarker", "low_ammo", "click", "countdown_beep", "victory", "game_over",
             "chest_open", "item_equip", "health", "ammo", "power_up", "hurt", "chute", "whoosh", "flame",
             "body_fall", "voice_headshot", "voice_double_kill", "voice_triple_kill",

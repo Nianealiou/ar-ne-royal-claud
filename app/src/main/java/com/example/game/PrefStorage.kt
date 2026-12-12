@@ -62,21 +62,30 @@ class PrefStorage(context: Context) {
                     )
                 } else LookConfig()
                 val nArr = it.optJSONArray("nades")
-                val nades = if (nArr != null && nArr.length() == 3) {
-                    listOf(nArr.getInt(0).coerceIn(0, 4), nArr.getInt(1).coerceIn(0, 4), nArr.getInt(2).coerceIn(0, 4))
-                } else listOf(0, 0, 0)
-                LoadoutConfig(
-                    color = it.optInt("col", GameCatalog.CLOTH_COLORS[0]),
-                    hatColor = it.optInt("hc", GameCatalog.SHOE_COLORS[0]),
-                    startWeapon = it.optInt("w0", 6).coerceIn(0, 26),
-                    meleeWeapon = it.optInt("kn", 14),
-                    thirdPerson = it.optBoolean("tp", false),
-                    charIndex = it.optInt("ch", 0).coerceIn(0, GameCatalog.CHAR_MODELS.lastIndex),
-                    look = lk,
-                    dualPistol = it.optBoolean("dual", false),
-                    nades = nades
+                val nades = if (nArr != null) {
+                    (0 until minOf(nArr.length(), GameCatalog.MAX_NADES)).map { idx ->
+                        nArr.getInt(idx).coerceIn(0, GameCatalog.GRENADES.lastIndex)
+                    }
+                } else listOf(1, 1, 1)
+                val rawStartW = it.optInt("w0", 8)
+                val safeStartW = if (rawStartW < 0) -1 else rawStartW.coerceIn(0, GameCatalog.WEAPON_STATS.lastIndex)
+                val rawMeleeW = it.optInt("kn", 14)
+                val safeMeleeW = if (rawMeleeW < 0) -1 else rawMeleeW.coerceIn(0, GameCatalog.WEAPON_STATS.lastIndex)
+                GameCatalog.sanitizeLoadoutForLevel(
+                    LoadoutConfig(
+                        color = it.optInt("col", GameCatalog.CLOTH_COLORS[0]),
+                        hatColor = it.optInt("hc", GameCatalog.SHOE_COLORS[0]),
+                        startWeapon = safeStartW,
+                        meleeWeapon = safeMeleeW,
+                        thirdPerson = it.optBoolean("tp", false),
+                        charIndex = it.optInt("ch", 0).coerceIn(0, GameCatalog.CHAR_MODELS.lastIndex),
+                        look = lk,
+                        dualPistol = it.optBoolean("dual", false),
+                        nades = nades
+                    ),
+                    pf.level
                 )
-            } ?: LoadoutConfig()
+            } ?: GameCatalog.sanitizeLoadoutForLevel(LoadoutConfig(), pf.level)
 
             val m = root.optJSONObject("m")?.let {
                 val tSz = it.optJSONArray("teamSizes")

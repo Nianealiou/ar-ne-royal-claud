@@ -80,12 +80,27 @@ object BotAiController {
         ai.think -= dt
         ai.repath -= dt
         ai.goalT -= dt
+        ai.avoidT = max(0f, ai.avoidT - dt)
+        ai.jetBoostT = max(0f, ai.jetBoostT - dt)
         ai.jumpReq = false
+
+        // Always keep flag-carrier heading cleanly to own team base
+        if (bot.carryingFlagId >= 0) {
+            sim.bases.firstOrNull { it.team == bot.team }?.let { myBase ->
+                if (ai.state != "flag" || ai.goal == null || ai.goal!!.distXZ(myBase.pos) > 2f) {
+                    ai.goal = myBase.pos.clone()
+                    ai.state = "flag"
+                    ai.path = null
+                    ai.pi = 0
+                    ai.goalT = 6f
+                }
+            }
+        }
 
         if (ai.think <= 0f) {
             ai.think = randRange(0.18f, 0.34f)
             scanEnemies(bot, sim, world)
-            if (ai.tgtId < 0) {
+            if (ai.tgtId < 0 || bot.carryingFlagId >= 0) {
                 chooseRoamOrObjectiveGoal(bot, sim, world)
             }
             // Pick up nearby loot or open chests
@@ -96,8 +111,9 @@ object BotAiController {
         var moveX = 0f
         var moveZ = 0f
         var wantSprint = false
+        val carryingFlag = bot.carryingFlagId >= 0
 
-        if (target != null && sim.timeSec - ai.seenT < 2.4f) {
+        if (target != null && !carryingFlag && sim.timeSec - ai.seenT < 2.4f) {
             // Engage target
             val tx = target.pos.x - bot.pos.x
             val tz = target.pos.z - bot.pos.z
@@ -149,18 +165,8 @@ object BotAiController {
                 }
             }
 
-            val mLen = hypot(moveX, moveZ)
-            if (mLen > 0.01f) {
-                moveX /= mLen; moveZ /= mLen
-                if (world.ray(bot.pos.x, bot.pos.y + 0.5f, bot.pos.z, moveX, 0f, moveZ, 1.1f) != null) {
-                    ai.strafe *= -1f
-                    moveX = -moveX * 0.3f + sx * ai.strafe
-                    moveZ = -moveZ * 0.3f + sz * ai.strafe
-                    val nl = hypot(moveX, moveZ).coerceAtLeast(0.01f)
-                    moveX /= nl; moveZ /= nl
-                    if (Math.random() < 0.06 && bot.ground) ai.jumpReq = true
-                }
-            }
+            val steered = steerAroundObstacles(bot, ai, world, moveX, moveZ)
+            moveX = steered.first; moveZ = steered.second
 
             ai.crouchT -= dt
             if (ai.crouchT <= 0f) {
@@ -206,37 +212,96 @@ object BotAiController {
                 }
             }
         } else {
-            // Roam / Loot / Objective
-            ai.tgtId = -1
+            // Roam / Loot / Objective (including Flag Carrier Priority)
+            if (!carryingFlag) ai.tgtId = -1
             bot.ads = lerpF(bot.ads, 0f, min(1f, dt * 6f))
             if (bot.stance != 0) {
                 bot.stance = 0; bot.height = 1.75f
             }
+
+            // Flag carrier opportunistically shoots nearby threat while sprinting to base
+            if (carryingFlag && target != null && sim.timeSec - ai.seenT < 1.2f && wStat != null && !wStat.isMelee) {
+                val myEye = bot.eyePos()
+                val enemyChest = target.chestPos()
+                if (bot.pos.dist(target.pos) < 28f && world.los(myEye, enemyChest) && bot.fireCd <= 0f && bot.reloadT < 0f) {
+                    val fDir = enemyChest.sub(myEye).normalize()
+                    sim.fireWeapon(bot, overrideDir = fDir)
+                }
+            }
+
             val pMove = followPath(bot, dt)
             if (pMove != null) {
-                moveX = pMove.first; moveZ = pMove.second
-                val g = ai.goal
-                if (g != null) {
+                val steered = steerAroundObstacles(bot, ai, world, pMove.first, pMove.second)
+                moveX = steered.first; moveZ = steered.second
+                if (hypot(moveX, moveZ) > 0.05f) {
                     val lookYaw = atan2(-moveX, -moveZ)
-                    bot.yaw += wrapAngle(lookYaw - bot.yaw).coerceIn(-3f * dt, 3f * dt)
+                    bot.yaw += wrapAngle(lookYaw - bot.yaw).coerceIn(-4f * dt, 4f * dt)
                     bot.pitch = lerpF(bot.pitch, 0f, dt * 4f)
                 }
-                wantSprint = ai.state == "zone" || ai.state == "flag" || bot.pos.distXZ(ai.goal ?: bot.pos) > 12f
+                wantSprint = carryingFlag || ai.state == "zone" || ai.state == "flag" || bot.pos.distXZ(ai.goal ?: bot.pos) > 10f
+            } else if (carryingFlag) {
+                val myBase = sim.bases.firstOrNull { it.team == bot.team }
+                if (myBase != null) {
+                    val dx = myBase.pos.x - bot.pos.x
+                    val dz = myBase.pos.z - bot.pos.z
+                    val d = hypot(dx, dz).coerceAtLeast(0.01f)
+                    val steered = steerAroundObstacles(bot, ai, world, dx / d, dz / d)
+                    moveX = steered.first; moveZ = steered.second
+                    wantSprint = true
+                }
             } else {
                 ai.goalT = 0f
             }
 
-            // Stuck recovery
+            // Stuck recovery: preserve flag-carrier destination, jump/jetpack & detour instead of looping
             ai.stuckT += dt
-            if (ai.stuckT > 1.2f) {
-                if (bot.pos.distXZ(ai.stuckPos) < 0.45f) {
+            if (ai.stuckT > 0.85f) {
+                if (bot.pos.distXZ(ai.stuckPos) < 0.55f) {
                     ai.jumpReq = true
-                    ai.goal = if (undergroundOnlyMode) world.randomWalkUnderground() else world.randomWalkSurface()
+                    if (!bot.jetEmptyLock && bot.jetFuel > 0.25f) {
+                        ai.jetBoostT = 1.05f
+                    }
+                    ai.avoidDir = if (ai.avoidDir >= 0f) -1f else 1f
+                    ai.avoidT = 0.85f
                     ai.path = null
+                    ai.repath = 0f
+                    if (!carryingFlag) {
+                        ai.goal = if (undergroundOnlyMode) world.randomWalkUnderground() else world.randomWalkSurface()
+                        ai.goalT = randRange(4f, 8f)
+                    }
                 }
                 ai.stuckPos.copy(bot.pos)
                 ai.stuckT = 0f
             }
+        }
+
+        // Bot double-jump + jetpack propulsion to climb ledges, jump obstacles or escape
+        val targetWp = ai.path?.getOrNull(ai.pi) ?: ai.goal
+        val climbNeeded = targetWp != null && targetWp.y > bot.pos.y + 1.35f && bot.pos.distXZ(targetWp) < 7f
+        if (climbNeeded && bot.ground) {
+            ai.jumpReq = true
+            if (!bot.jetEmptyLock && bot.jetFuel > 0.22f) ai.jetBoostT = 0.95f
+        }
+        if ((ai.jetBoostT > 0f || climbNeeded) && !bot.ground && !bot.jetEmptyLock && bot.jetFuel > 0.04f) {
+            if (bot.airJumpCount == 0) {
+                bot.airJumpCount = 1
+                bot.vel.y = max(bot.vel.y, 6.6f)
+            }
+            bot.jetArmed = true
+            bot.jet = true
+            bot.jetFuel = max(0f, bot.jetFuel - dt * 0.34f)
+            if (bot.jetFuel <= 0.02f) {
+                bot.jetFuel = 0f
+                bot.jet = false
+                bot.jetArmed = false
+                bot.jetEmptyLock = true
+                ai.jetBoostT = 0f
+            } else {
+                bot.vel.y = lerpF(bot.vel.y, 6.8f, dt * 7f)
+            }
+        } else {
+            bot.jet = false
+            bot.jetArmed = false
         }
 
         val speed = when {
@@ -246,6 +311,64 @@ object BotAiController {
         }
         bot.sprint = wantSprint && bot.stamina > 0.1f
         sim.moveGroundFighter(bot, moveX, moveZ, speed, ai.jumpReq, dt)
+    }
+
+    private fun steerAroundObstacles(
+        bot: Fighter,
+        ai: BotAiState,
+        world: WorldCollider,
+        rawX: Float,
+        rawZ: Float
+    ): Pair<Float, Float> {
+        val len = hypot(rawX, rawZ)
+        if (len < 0.01f) return 0f to 0f
+        val dx = rawX / len
+        val dz = rawZ / len
+
+        val waistBlocked = world.ray(bot.pos.x, bot.pos.y + 0.55f, bot.pos.z, dx, 0f, dz, 1.45f) != null
+        val chestBlocked = world.ray(bot.pos.x, bot.pos.y + 1.25f, bot.pos.z, dx, 0f, dz, 1.45f) != null
+        if (!waistBlocked && !chestBlocked) {
+            if (ai.avoidT <= 0f) return dx to dz
+            // Blend briefly out of detour once clear
+            val sx = -dz * ai.avoidDir; val sz = dx * ai.avoidDir
+            val bx = dx * 0.72f + sx * 0.28f; val bz = dz * 0.72f + sz * 0.28f
+            val bl = hypot(bx, bz).coerceAtLeast(0.01f)
+            return (bx / bl) to (bz / bl)
+        }
+
+        // Low waist obstacle with clear upper path -> jump cleanly over it
+        if (waistBlocked && !chestBlocked && bot.ground) {
+            ai.jumpReq = true
+            return dx to dz
+        }
+
+        // Tall obstacle: use jetpack if climbable height is clear or test multi-angle feelers
+        val overClear = world.ray(bot.pos.x, bot.pos.y + 2.4f, bot.pos.z, dx, 0f, dz, 1.9f) == null
+        if (overClear && !bot.jetEmptyLock && bot.jetFuel > 0.35f) {
+            if (bot.ground) ai.jumpReq = true
+            ai.jetBoostT = max(ai.jetBoostT, 0.75f)
+        }
+
+        val angles = floatArrayOf(0.65f, -0.65f, 1.15f, -1.15f, 1.7f, -1.7f, 2.3f, -2.3f)
+        val baseBias = if (ai.avoidT > 0f && ai.avoidDir != 0f) ai.avoidDir else 1f
+        val ordered = angles.sortedBy { ang -> if (ang * baseBias > 0f) 0f else 1f }
+        for (ang in ordered) {
+            val c = cos(ang); val s = sin(ang)
+            val rx = dx * c - dz * s
+            val rz = dx * s + dz * c
+            val wHit = world.ray(bot.pos.x, bot.pos.y + 0.55f, bot.pos.z, rx, 0f, rz, 1.8f)
+            val cHit = world.ray(bot.pos.x, bot.pos.y + 1.25f, bot.pos.z, rx, 0f, rz, 1.8f)
+            if (wHit == null && cHit == null) {
+                ai.avoidDir = if (ang >= 0f) 1f else -1f
+                ai.avoidT = 0.55f
+                return rx to rz
+            }
+        }
+        // Fallback perpendicular strafe + jump/jetpack escape
+        ai.avoidDir = if (ai.avoidDir >= 0f) -1f else 1f
+        ai.avoidT = 0.6f
+        if (bot.ground) ai.jumpReq = true
+        return (-dz * ai.avoidDir) to (dx * ai.avoidDir)
     }
 
     private fun scanEnemies(bot: Fighter, sim: GameSimulation, world: WorldCollider) {

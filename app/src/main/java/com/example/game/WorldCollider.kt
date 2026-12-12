@@ -13,7 +13,8 @@ data class CollideResult(val ground: Boolean, val dx: Float, val dy: Float, val 
 
 class WorldCollider(
     val triangles: FloatArray,
-    navJsonText: String
+    navJsonText: String,
+    val waterTriangles: FloatArray = FloatArray(0)
 ) {
     val x0: Float
     val z0: Float
@@ -193,6 +194,45 @@ class WorldCollider(
             }
         }
         return hitY
+    }
+
+    fun waterSurfaceY(x: Float, z: Float, footY: Float): Float? {
+        val wCount = waterTriangles.size / 9
+        if (wCount == 0) return null
+        val startY = footY + 2.2f
+        var bestY: Float? = null
+        for (wi in 0 until wCount) {
+            val o = wi * 9
+            val ax = waterTriangles[o]; val ay = waterTriangles[o + 1]; val az = waterTriangles[o + 2]
+            val bx = waterTriangles[o + 3]; val by = waterTriangles[o + 4]; val bz = waterTriangles[o + 5]
+            val cx = waterTriangles[o + 6]; val cy = waterTriangles[o + 7]; val cz = waterTriangles[o + 8]
+            val minX = min(ax, min(bx, cx)) - 0.05f
+            val maxX = max(ax, max(bx, cx)) + 0.05f
+            if (x < minX || x > maxX) continue
+            val minZ = min(az, min(bz, cz)) - 0.05f
+            val maxZ = max(az, max(bz, cz)) + 0.05f
+            if (z < minZ || z > maxZ) continue
+            val v0x = cx - ax; val v0z = cz - az
+            val v1x = bx - ax; val v1z = bz - az
+            val v2x = x - ax; val v2z = z - az
+            val dot00 = v0x * v0x + v0z * v0z
+            val dot01 = v0x * v1x + v0z * v1z
+            val dot02 = v0x * v2x + v0z * v2z
+            val dot11 = v1x * v1x + v1z * v1z
+            val dot12 = v1x * v2x + v1z * v2z
+            val denom = dot00 * dot11 - dot01 * dot01
+            if (abs(denom) < 1e-6f) continue
+            val inv = 1f / denom
+            val u = (dot11 * dot02 - dot01 * dot12) * inv
+            val v = (dot00 * dot12 - dot01 * dot02) * inv
+            if (u >= -0.02f && v >= -0.02f && (u + v) <= 1.04f) {
+                val hy = ay + u * (cy - ay) + v * (by - ay)
+                if (hy <= startY && hy >= footY - 0.8f && (bestY == null || hy > bestY)) {
+                    bestY = hy
+                }
+            }
+        }
+        return bestY
     }
 
     fun los(a: Vec3, b: Vec3): Boolean {
@@ -481,9 +521,14 @@ class WorldCollider(
     }
 
     companion object {
-        fun loadFromAssets(assets: AssetManager, mapKey: String, mapTriangles: FloatArray): WorldCollider {
+        fun loadFromAssets(
+            assets: AssetManager,
+            mapKey: String,
+            mapTriangles: FloatArray,
+            waterTriangles: FloatArray = FloatArray(0)
+        ): WorldCollider {
             val navText = assets.open("maps/$mapKey.nav.json").bufferedReader().use { it.readText() }
-            return WorldCollider(mapTriangles, navText)
+            return WorldCollider(mapTriangles, navText, waterTriangles)
         }
     }
 }

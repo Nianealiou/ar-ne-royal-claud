@@ -341,8 +341,14 @@ class GlbLoader(private val assets: AssetManager) {
         return out
     }
 
-    fun extractWorldTriangles(model: GlbModel): FloatArray {
-        val tris = ArrayList<Float>(60000)
+    data class ExtractedMapGeometry(
+        val solidTriangles: FloatArray,
+        val waterTriangles: FloatArray
+    )
+
+    fun extractMapGeometry(model: GlbModel): ExtractedMapGeometry {
+        val solidTris = ArrayList<Float>(60000)
+        val waterTris = ArrayList<Float>(1024)
         val worldMats = Array(model.nodes.size) { FloatArray(16) }
         val ident = FloatArray(16).also { Mat4Util.identity(it) }
 
@@ -365,6 +371,8 @@ class GlbLoader(private val assets: AssetManager) {
                 val mesh = model.meshes[node.meshIndex]
                 val v0 = Vec3(); val v1 = Vec3(); val v2 = Vec3()
                 for (prim in mesh.primitives) {
+                    val isWater = model.materials.getOrNull(prim.materialIndex)?.isWater == true
+                    val target = if (isWater) waterTris else solidTris
                     val pos = prim.positions
                     val idx = prim.indices
                     var t = 0
@@ -375,9 +383,9 @@ class GlbLoader(private val assets: AssetManager) {
                         Mat4Util.transformPoint(wm, 0, pos[i0], pos[i0 + 1], pos[i0 + 2], v0)
                         Mat4Util.transformPoint(wm, 0, pos[i1], pos[i1 + 1], pos[i1 + 2], v1)
                         Mat4Util.transformPoint(wm, 0, pos[i2], pos[i2 + 1], pos[i2 + 2], v2)
-                        tris.add(v0.x); tris.add(v0.y); tris.add(v0.z)
-                        tris.add(v1.x); tris.add(v1.y); tris.add(v1.z)
-                        tris.add(v2.x); tris.add(v2.y); tris.add(v2.z)
+                        target.add(v0.x); target.add(v0.y); target.add(v0.z)
+                        target.add(v1.x); target.add(v1.y); target.add(v1.z)
+                        target.add(v2.x); target.add(v2.y); target.add(v2.z)
                         t += 3
                     }
                 }
@@ -388,6 +396,8 @@ class GlbLoader(private val assets: AssetManager) {
         for (r in model.rootNodes) {
             if (r in model.nodes.indices) traverse(r, ident)
         }
-        return tris.toFloatArray()
+        return ExtractedMapGeometry(solidTris.toFloatArray(), waterTris.toFloatArray())
     }
+
+    fun extractWorldTriangles(model: GlbModel): FloatArray = extractMapGeometry(model).solidTriangles
 }

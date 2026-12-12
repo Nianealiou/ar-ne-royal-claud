@@ -183,8 +183,8 @@ class GlesRenderer(
             val pose = lobbyPose!!
             val charRoot = FloatArray(16)
             Mat4Util.composeTRS(0f, 0f, 0f, qPed.x, qPed.y, qPed.z, qPed.w, 1f, 1f, 1f, charRoot)
-            val wInfo = GameCatalog.WEAPON_MODELS[snap.lobbyWeaponId]
-            val hold = wInfo?.hold ?: if (snap.lobbyWeaponId in 14..15) "melee" else "rifle"
+            val wInfo = if (snap.lobbyWeaponId >= 0) GameCatalog.WEAPON_MODELS[snap.lobbyWeaponId] else null
+            val hold = if (snap.lobbyWeaponId < 0) "idle" else wInfo?.hold ?: if (snap.lobbyWeaponId in 14..15) "melee" else "rifle"
             val showDual = snap.lobbyDualPistol && hold == "pistol"
             pose.update(
                 dt,
@@ -203,13 +203,15 @@ class GlesRenderer(
             meshRenderer.drawModel(cModel, charRoot, pose.boneMatrices, applyLookTint = true)
             meshRenderer.clearLookUniforms()
 
-            // Attach equipped weapon to right hand (and left hand if dual pistol)
-            pose.getBoneWorldMatrix("Wrist.R")?.let { wristMat ->
-                drawEquippedWeaponInHand(snap.lobbyWeaponId, wristMat, isLeftHand = false)
-            }
-            if (showDual) {
-                pose.getBoneWorldMatrix("Wrist.L")?.let { wristLMat ->
-                    drawEquippedWeaponInHand(snap.lobbyWeaponId, wristLMat, isLeftHand = true)
+            if (snap.lobbyWeaponId >= 0) {
+                // Attach equipped weapon to right hand (and left hand if dual pistol)
+                pose.getBoneWorldMatrix("Wrist.R")?.let { wristMat ->
+                    drawEquippedWeaponInHand(snap.lobbyWeaponId, wristMat, isLeftHand = false)
+                }
+                if (showDual) {
+                    pose.getBoneWorldMatrix("Wrist.L")?.let { wristLMat ->
+                        drawEquippedWeaponInHand(snap.lobbyWeaponId, wristLMat, isLeftHand = true)
+                    }
                 }
             }
         }
@@ -383,6 +385,22 @@ class GlesRenderer(
                         meshRenderer.drawModel(jm, modelMat)
                     }
                 }
+                if (snap.teamMode == 1 && f.mode != "plane") {
+                    val tRgb = hexToRgb(GameCatalog.TEAM_COLORS[f.team % GameCatalog.TEAM_COLORS.size])
+                    val headBaseY = when (f.stance) {
+                        1 -> 1.54f
+                        2 -> 0.94f
+                        else -> 2.12f
+                    }
+                    val markerY = f.pos.y + headBaseY + sin(snap.timeSec * 4.5f + f.id) * 0.05f
+                    val qMarker = Quat().setFromEulerYXZ(snap.timeSec * 2.2f, 0.785398f, 0.785398f)
+                    val mCol = floatArrayOf(tRgb[0], tRgb[1], tRgb[2], 1f)
+                    val mEm = floatArrayOf(tRgb[0] * 0.85f, tRgb[1] * 0.85f, tRgb[2] * 0.85f)
+                    Mat4Util.composeTRS(f.pos.x, markerY, f.pos.z, qMarker.x, qMarker.y, qMarker.z, qMarker.w, 0.22f, 0.22f, 0.22f, modelMat)
+                    meshRenderer.drawSimpleMesh(boxMesh, modelMat, mCol, mEm)
+                    Mat4Util.composeTRS(f.pos.x, markerY - 0.16f, f.pos.z, 0f, 0f, 0f, 1f, 0.26f, 1f, 0.26f, modelMat)
+                    meshRenderer.drawSimpleMesh(ringMesh, modelMat, floatArrayOf(tRgb[0], tRgb[1], tRgb[2], 0.9f), mEm, doubleSided = true)
+                }
             }
         }
 
@@ -447,10 +465,16 @@ class GlesRenderer(
         }
         GLES30.glDepthMask(true)
 
-        // Rockets & Grenades
+        // Rockets, Flares & Grenades
         for (r in snap.rockets) {
-            Mat4Util.composeTRS(r.pos.x, r.pos.y, r.pos.z, 0f, 0f, 0f, 1f, 0.14f, 0.14f, 0.14f, modelMat)
-            meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(1f, 0.65f, 0.2f, 1f), floatArrayOf(1f, 0.5f, 0.1f))
+            if (r.isFlare) {
+                val pulse = 0.18f + 0.05f * sin(snap.timeSec * 24f)
+                Mat4Util.composeTRS(r.pos.x, r.pos.y, r.pos.z, 0f, 0f, 0f, 1f, pulse, pulse, pulse, modelMat)
+                meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(1f, 0.28f, 0.12f, 1f), floatArrayOf(1f, 0.55f, 0.12f))
+            } else {
+                Mat4Util.composeTRS(r.pos.x, r.pos.y, r.pos.z, 0f, 0f, 0f, 1f, 0.14f, 0.14f, 0.14f, modelMat)
+                meshRenderer.drawSimpleMesh(sphereMesh, modelMat, floatArrayOf(1f, 0.65f, 0.2f, 1f), floatArrayOf(1f, 0.5f, 0.1f))
+            }
         }
         for (g in snap.nades) {
             val rgb = hexToRgb(GameCatalog.GRENADES.getOrElse(g.typeId) { GameCatalog.GRENADES[0] }.colorHex)

@@ -222,6 +222,19 @@ fun SplashScreen(
                         color = Color(0xFF0A1633)
                     )
                 }
+                val errMsg = updateInfo.error
+                if (!errMsg.isNullOrBlank()) {
+                    Text(
+                        text = errMsg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFFFD56A),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xCC1A0B2E))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
             }
             if (ready && showPlayButton) {
                 Box(

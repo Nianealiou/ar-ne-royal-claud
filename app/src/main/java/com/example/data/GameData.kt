@@ -61,6 +61,7 @@ data class WeaponStat(
     val isMelee: Boolean = false,
     val isFlame: Boolean = false,
     val isEnergy: Boolean = false,
+    val isFlare: Boolean = false,
     val reach: Float = 0f,
     val blastRadius: Float = 0f,
     val projSpeed: Float = 0f,
@@ -148,13 +149,13 @@ data class ProfileState(
 data class LoadoutConfig(
     val color: Int = 0x2F6FD5,
     val hatColor: Int = 0x2D3438,
-    val startWeapon: Int = 6,
+    val startWeapon: Int = 8,
     val meleeWeapon: Int = 14,
     val thirdPerson: Boolean = false,
     val charIndex: Int = 0,
     val look: LookConfig = LookConfig(),
     val dualPistol: Boolean = false,
-    val nades: List<Int> = listOf(0, 0, 0)
+    val nades: List<Int> = listOf(1, 1, 1)
 )
 
 data class MatchConfig(
@@ -177,7 +178,7 @@ data class MatchConfig(
     val effectiveCargo: Boolean
         get() {
             val md = GameCatalog.MAPS.getOrElse(mapIndex) { GameCatalog.MAPS[0] }
-            return cargoSpawnEnabled && !isRespawn && md.allowCargo
+            return cargoSpawnEnabled && md.allowCargo
         }
 }
 
@@ -192,7 +193,17 @@ data class InventorySlotUi(
     val rarityColor: Int,
     val mag: Int,
     val res: Int,
-    val selected: Boolean
+    val selected: Boolean,
+    val empty: Boolean = false
+)
+
+data class TeamScoreUi(
+    val team: Int,
+    val name: String,
+    val colorHex: Int,
+    val score: Int,
+    val kills: Int,
+    val isMyTeam: Boolean
 )
 
 data class KillFeedEntry(
@@ -229,6 +240,8 @@ data class HudUiState(
     val countdownAlert: Boolean = false,
     val zoneStatusText: String = "",
     val teamScoreText: String = "",
+    val isTeamMode: Boolean = false,
+    val teamScores: List<TeamScoreUi> = emptyList(),
     val flagPromptText: String? = null,
     val ammoText: String = "",
     val nadesCount: Int = 0,
@@ -375,8 +388,8 @@ object GameCatalog {
         WeaponStat(16, "Mitraillette", "Mitraillette à tambour", 17f, 0.075f, true, 45, 3, 0.028f, 0.012f, 0.8f, 1.15f),
         WeaponStat(17, "Mitrailleuse", "Mitrailleuse légère", 18f, 0.095f, true, 60, 2, 0.04f, 0.018f, 1.15f, 1.25f),
         WeaponStat(18, "Mitrailleuse", "Minigun", 11f, 0.045f, true, 120, 2, 0.06f, 0.012f, 1.5f, 1.5f),
-        WeaponStat(19, "Fusil", "Lance-flammes", 5f, 0.12f, true, 80, 2, 0.055f, 0.01f, 1.2f, 1.8f, isFlame = true),
-        WeaponStat(20, "Pistolet", "Pistolet de détresse", 28f, 0.5f, false, 1, 5, 0.012f, 0.05f, 0.7f, 0.8f),
+        WeaponStat(19, "Fusil", "Lance-flammes", 6f, 0.10f, true, 80, 2, 0.06f, 0.008f, 1.2f, 1.8f, isFlame = true),
+        WeaponStat(20, "Pistolet", "Pistolet de détresse", 44f, 0.65f, false, 1, 5, 0.01f, 0.05f, 0.7f, 0.8f, isFlare = true, blastRadius = 2.6f, projSpeed = 42f, projGravity = 3.5f),
         WeaponStat(21, "Pistolet", "Pistolet à silex", 68f, 0.95f, false, 1, 4, 0.006f, 0.1f, 1.0f, 0.5f),
         WeaponStat(22, "Fusil", "Rayon rétro", 24f, 0.16f, true, 30, 3, 0.018f, 0.014f, 0.85f, 0.9f, isEnergy = true),
         WeaponStat(23, "Fusil", "Fusil plasma", 22f, 0.13f, true, 32, 3, 0.016f, 0.016f, 0.9f, 0.85f, isEnergy = true),
@@ -439,6 +452,7 @@ object GameCatalog {
 
     fun weaponShotSfx(w: WeaponStat): String = when {
         w.id == 22 -> "ray_gun"
+        w.isFlare -> "flare_shot"
         w.isEnergy && w.cat == "Pistolet" -> "laser_shot"
         w.isEnergy -> "plasma_shot"
         w.isFlame -> "flame"
@@ -453,13 +467,76 @@ object GameCatalog {
 
     fun weaponInfo(w: WeaponStat): Pair<String, String> = when {
         w.isMelee -> "Arme de corps à corps rapide (portée ${w.reach} m), silencieuse et sans munitions." to "Approchez au contact ou attaquez à revers en sautant."
+        w.isFlare -> "Lance une fusée de détresse lumineuse à traînée ardente qui éclate sur l'impact (${w.blastRadius} m)." to "Idéal pour illuminer une position ou blesser derrière un abri."
         w.isRocket -> "Lanceur explosif à zone d'impact (${w.blastRadius} m). Lourds dégâts sur un groupe." to "Attention : ne tirez jamais trop près d'un mur ou de vos pieds !"
-        w.isFlame -> "Projette un jet continu de flammes à courte portée (22 m)." to "Efficace pour pousser dans un bâtiment ou en sous-sol."
+        w.isFlame -> "Projette un jet continu de flammes incandescentes à courte portée (18 m)." to "Efficace pour pousser dans un bâtiment ou en sous-sol."
         w.isSniper -> "Tir de précision longue distance avec lunette multi-zoom (${w.dmg.toInt()} dégâts)." to "En mode zoom, votre déplacement est bloqué : stabilisez puis tirez à la tête."
         w.cat == "Pompe" -> "Tire ${w.pellets} plombs par coup, dévastateur à courte distance." to "Maintenez la pression au corps à corps et rechargez à couvert."
         w.cat == "Pistolet" -> "Arme de poing maniable à visée rapide (${w.mag} balles)." to "Compatible double pistolet dans l'atelier."
         w.cat == "Mitraillette" || w.cat == "Mitrailleuse" -> "Cadence élevée (${w.mag} balles) idéale pour arroser une cible mobile." to "Contrôlez les rafales pour limiter la dispersion."
         else -> "Fusil polyvalent adapté aux combats à moyenne et longue portée." to "Utilisez la visée (toggle) pour maximiser la précision."
+    }
+
+    const val MIN_NADES = 3
+    const val MAX_NADES = 6
+
+    fun weaponUnlockLevel(id: Int): Int = when (id) {
+        // Niveau 1 : uniquement le fusil le plus faible (8), le pistolet le plus faible (2) et le couteau (14)
+        2, 8, 14 -> 1
+        0, 6 -> 2
+        4, 7 -> 3
+        16, 24 -> 4
+        3, 15 -> 5
+        1, 10 -> 6
+        17, 25 -> 7
+        5, 20, 23 -> 8
+        9, 22 -> 9
+        13, 21 -> 10
+        18, 19, 26 -> 11
+        11, 12 -> 12
+        else -> 2
+    }
+
+    fun grenadeUnlockLevel(id: Int): Int = when (id) {
+        // Niveau 1 : uniquement les fumigènes (1)
+        1 -> 1
+        3 -> 2
+        2 -> 3
+        0 -> 5
+        4 -> 7
+        else -> 2
+    }
+
+    fun isWeaponUnlocked(id: Int, level: Int): Boolean =
+        id >= 0 && id < WEAPON_STATS.size && level >= weaponUnlockLevel(id)
+
+    fun isGrenadeUnlocked(id: Int, level: Int): Boolean =
+        id in GRENADES.indices && level >= grenadeUnlockLevel(id)
+
+    fun sanitizeLoadoutForLevel(ld: LoadoutConfig, level: Int): LoadoutConfig {
+        val safePrimary = when {
+            ld.startWeapon < 0 -> -1
+            isWeaponUnlocked(ld.startWeapon, level) -> ld.startWeapon
+            else -> 8
+        }
+        val safeMelee = when {
+            ld.meleeWeapon < 0 -> -1
+            isWeaponUnlocked(ld.meleeWeapon, level) -> ld.meleeWeapon
+            else -> 14
+        }
+        val filteredNades = ld.nades.filter { isGrenadeUnlocked(it, level) }.take(MAX_NADES)
+        val safeNades = if (ld.nades.isNotEmpty() && filteredNades.isEmpty()) {
+            listOf(1, 1, 1)
+        } else {
+            filteredNades
+        }
+        val dualOk = ld.dualPistol && safePrimary >= 0 && WEAPON_STATS.getOrNull(safePrimary)?.cat == "Pistolet"
+        return ld.copy(
+            startWeapon = safePrimary,
+            meleeWeapon = safeMelee,
+            dualPistol = dualOk,
+            nades = safeNades
+        )
     }
 
     val CATEGORIES = listOf("Fusil", "Pistolet", "Pompe", "Sniper", "Mitraillette", "Mitrailleuse", "Roquette", "Couteau")

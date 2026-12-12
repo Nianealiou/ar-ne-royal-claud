@@ -54,6 +54,7 @@ import com.example.data.GameCatalog
 import com.example.data.HudUiState
 import com.example.data.LeaderboardRowUi
 import com.example.data.SettingsState
+import com.example.data.TeamScoreUi
 import com.example.game.PlayerInputState
 import kotlin.math.*
 
@@ -298,6 +299,10 @@ fun HudOverlay(
                         color = if (hud.countdownAlert) Color.White else AreneColors.GoldYellow
                     )
                 }
+            }
+
+            if (hud.isTeamMode && hud.teamScores.isNotEmpty()) {
+                TeamScoresStrip(hud.teamScores)
             }
 
             hud.toastMessage?.let { msg ->
@@ -694,14 +699,21 @@ fun HudOverlay(
                         modifier = Modifier
                             .width(slotWidth)
                             .height(if (compactH) 32.dp else 36.dp)
-                            .background(AreneColors.DeepViolet.copy(alpha = if (sl.selected) 0.95f else 0.7f))
+                            .background(
+                                when {
+                                    sl.selected && !sl.empty -> AreneColors.DeepViolet.copy(alpha = 0.95f)
+                                    sl.empty -> Color(0x66100926)
+                                    else -> AreneColors.DeepViolet.copy(alpha = 0.72f)
+                                }
+                            )
                             .border(
-                                width = if (sl.selected) 2.dp else 1.dp,
-                                color = if (sl.selected) AreneColors.GoldYellow else Color(sl.rarityColor)
+                                width = if (sl.selected && !sl.empty) 2.dp else 1.dp,
+                                color = if (sl.selected && !sl.empty) AreneColors.GoldYellow else Color(sl.rarityColor)
                             )
                             .combinedClickable(
+                                enabled = !sl.empty,
                                 onClick = { input.slotRequest = sl.slotIdx },
-                                onLongClick = { if (sl.slotIdx > 0) input.dropSlotRequest = sl.slotIdx }
+                                onLongClick = { if (sl.slotIdx > 0 && !sl.empty) input.dropSlotRequest = sl.slotIdx }
                             )
                             .padding(2.dp)
                             .testTag("hud_slot_${sl.slotIdx}"),
@@ -710,10 +722,10 @@ fun HudOverlay(
                         Text(
                             text = sl.shortName,
                             fontFamily = BarlowDisplayFont,
-                            fontWeight = FontWeight.Black,
-                            fontStyle = FontStyle.Italic,
+                            fontWeight = if (sl.empty) FontWeight.Medium else FontWeight.Black,
+                            fontStyle = if (sl.empty) FontStyle.Normal else FontStyle.Italic,
                             fontSize = 9.sp,
-                            color = Color.White,
+                            color = if (sl.empty) Color.White.copy(alpha = 0.42f) else Color.White,
                             maxLines = 1
                         )
                     }
@@ -1129,6 +1141,65 @@ private fun LiveLeaderboardCard(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (!row.alive) Color(0xFFFF7A7A) else Color.White
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeamScoresStrip(scores: List<TeamScoreUi>) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(AreneColors.DeepViolet.copy(alpha = 0.84f))
+            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .testTag("hud_team_scoreboard"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        scores.forEachIndexed { idx, ts ->
+            val teamCol = Color(ts.colorHex)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (ts.isMyTeam) teamCol.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.08f))
+                    .border(
+                        width = if (ts.isMyTeam) 1.5.dp else 1.dp,
+                        color = if (ts.isMyTeam) AreneColors.GoldYellow else teamCol.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(6.dp)
+                    )
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "#${idx + 1}",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black,
+                    color = if (idx == 0) AreneColors.GoldYellow else Color.White.copy(alpha = 0.78f)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(teamCol)
+                )
+                Text(
+                    text = ts.name.replace("Équipe ", "Éq."),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1
+                )
+                Text(
+                    text = "${ts.score}",
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 12.sp,
+                    color = if (ts.isMyTeam) AreneColors.GoldYellow else teamCol
                 )
             }
         }

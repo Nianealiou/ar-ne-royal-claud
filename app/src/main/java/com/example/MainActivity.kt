@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
                             onSelectTab = viewModel::navigateTo,
                             onRenameProfile = viewModel::renameProfile,
                             onSelectMap = { id -> viewModel.updateMatchConfig { it.copy(mapIndex = id) } },
+                            onUpdateLoadout = viewModel::updateLoadout,
                             onOpenModes = { viewModel.navigateTo(AppScreen.MODES) },
                             onPlayOrResume = viewModel::onPlayOrResumeClicked,
                             onQuitMatch = viewModel::returnToLobbyFromMatch,

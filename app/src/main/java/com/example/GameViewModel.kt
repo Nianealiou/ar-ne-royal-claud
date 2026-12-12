@@ -3,7 +3,9 @@ package com.example
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,6 +20,7 @@ import com.example.lan.LanManager
 import com.example.lan.LanUiState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -63,21 +66,22 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         val loaded = storage.load()
+        val safeInitLoadout = GameCatalog.sanitizeLoadoutForLevel(loaded.loadout, loaded.profile.level)
         audio.masterVolume = loaded.settings.volume
         audio.soundEnabled = loaded.settings.soundOn
-        simulation.loadout = loaded.loadout
+        simulation.loadout = safeInitLoadout
         simulation.settings = loaded.settings
         simulation.matchCfg = loaded.matchCfg
         simulation.profile = loaded.profile
-        simulation.thirdPersonCam = loaded.loadout.thirdPerson
+        simulation.thirdPersonCam = safeInitLoadout.thirdPerson
 
         _uiState.update {
             it.copy(
                 profile = loaded.profile,
                 settings = loaded.settings,
-                loadout = loaded.loadout,
+                loadout = safeInitLoadout,
                 matchCfg = loaded.matchCfg,
-                selectedWeaponCat = GameCatalog.WEAPON_STATS[loaded.loadout.startWeapon].cat
+                selectedWeaponCat = GameCatalog.WEAPON_STATS.getOrNull(safeInitLoadout.startWeapon)?.cat ?: "Fusil"
             )
         }
 
@@ -86,10 +90,13 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         simulation.onMatchEnded = { res ->
             viewModelScope.launch {
                 val pf = simulation.profile
+                val safeLoadout = GameCatalog.sanitizeLoadoutForLevel(_uiState.value.loadout, pf.level)
+                simulation.loadout = safeLoadout
                 _uiState.update {
                     it.copy(
                         screen = AppScreen.RESULTS,
                         profile = pf,
+                        loadout = safeLoadout,
                         endResult = res,
                         isPaused = false
                     )
@@ -226,7 +233,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateLoadout(transform: (LoadoutConfig) -> LoadoutConfig) {
-        val next = transform(_uiState.value.loadout)
+        val raw = transform(_uiState.value.loadout)
+        val next = GameCatalog.sanitizeLoadoutForLevel(raw, _uiState.value.profile.level)
         simulation.loadout = next
         simulation.thirdPersonCam = next.thirdPerson
         _uiState.update { it.copy(loadout = next) }
@@ -306,61 +314,89 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(showTutorialDialog = false) }
     }
 
+    private fun fetchReleaseJson(endpoint: String): JSONObject? {
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 6000
+            readTimeout = 6000
+            useCaches = false
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Pragma", "no-cache")
+            setRequestProperty("User-Agent", "AreneRoyale/${BuildConfig.VERSION_NAME}")
+        }
+        return try {
+            if (conn.responseCode !in 200..299) null
+            else {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val trimmed = body.trim()
+                if (trimmed.startsWith("[")) {
+                    val arr = JSONArray(trimmed)
+                    (0 until arr.length())
+                        .asSequence()
+                        .mapNotNull { arr.optJSONObject(it) }
+                        .firstOrNull { !it.optBoolean("draft", false) }
+                } else {
+                    JSONObject(trimmed)
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun checkForUpdates() {
         viewModelScope.launch(Dispatchers.IO) {
             val res = runCatching {
-                val url = URL("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 6000
-                    readTimeout = 6000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "AreneRoyale/${BuildConfig.VERSION_NAME}")
+                val json = fetchReleaseJson("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest")
+                    ?: fetchReleaseJson("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases?per_page=5")
+                    ?: return@runCatching null
+
+                val rawTag = json.optString("tag_name", "").trim()
+                val title = json.optString("name", "")
+                val notes = json.optString("body", "")
+                val verRegex = Regex("""v?(\d+(?:\.\d+)+)""", RegexOption.IGNORE_CASE)
+                val parsedVer = listOf(rawTag, title, notes)
+                    .firstNotNullOfOrNull { txt -> verRegex.find(txt)?.groupValues?.getOrNull(1) }
+                    .orEmpty()
+
+                if (parsedVer.isBlank() || !isNewerVersion(parsedVer, BuildConfig.VERSION_NAME)) {
+                    return@runCatching AppUpdateInfo(checked = true, available = false)
                 }
-                try {
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
-                    val tag = json.optString("tag_name", "").trim().trimStart('v', 'V')
-                    if (tag.isBlank() || !isNewerVersion(tag, BuildConfig.VERSION_NAME)) {
-                        return@runCatching AppUpdateInfo(checked = true, available = false)
-                    }
-                    val assets = json.optJSONArray("assets")
-                    var matchedUrl = ""
-                    var matchedName = ""
-                    var fallbackUrl = ""
-                    var fallbackName = ""
-                    val preferAndroid14 = Build.VERSION.SDK_INT >= 34
-                    if (assets != null) {
-                        for (i in 0 until assets.length()) {
-                            val obj = assets.optJSONObject(i) ?: continue
-                            val name = obj.optString("name", "")
-                            val dl = obj.optString("browser_download_url", "")
-                            if (!name.endsWith(".apk", ignoreCase = true) || dl.isBlank()) continue
-                            if (fallbackUrl.isBlank()) {
-                                fallbackUrl = dl
-                                fallbackName = name
-                            }
-                            val isCompat = name.contains("Compat", ignoreCase = true)
-                            val isModern = name.contains("Android14", ignoreCase = true)
-                            if ((preferAndroid14 && isModern) || (!preferAndroid14 && isCompat)) {
-                                matchedUrl = dl
-                                matchedName = name
-                                break
-                            }
+
+                val assets = json.optJSONArray("assets")
+                var matchedUrl = ""
+                var matchedName = ""
+                var fallbackUrl = ""
+                var fallbackName = ""
+                val preferAndroid14 = Build.VERSION.SDK_INT >= 34
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val obj = assets.optJSONObject(i) ?: continue
+                        val name = obj.optString("name", "")
+                        val dl = obj.optString("browser_download_url", "")
+                        if (!name.endsWith(".apk", ignoreCase = true) || dl.isBlank()) continue
+                        if (fallbackUrl.isBlank()) {
+                            fallbackUrl = dl
+                            fallbackName = name
+                        }
+                        val isCompat = name.contains("Compat", ignoreCase = true)
+                        val isModern = name.contains("Android14", ignoreCase = true)
+                        if ((preferAndroid14 && isModern) || (!preferAndroid14 && isCompat)) {
+                            matchedUrl = dl
+                            matchedName = name
+                            break
                         }
                     }
-                    val finalUrl = matchedUrl.ifBlank { fallbackUrl }
-                    val finalName = matchedName.ifBlank { fallbackName }
-                    AppUpdateInfo(
-                        checked = true,
-                        available = finalUrl.isNotBlank(),
-                        latestVersion = tag,
-                        downloadUrl = finalUrl,
-                        apkFileName = finalName
-                    )
-                } finally {
-                    conn.disconnect()
                 }
+                val finalUrl = matchedUrl.ifBlank { fallbackUrl }
+                val finalName = matchedName.ifBlank { fallbackName }
+                AppUpdateInfo(
+                    checked = true,
+                    available = finalUrl.isNotBlank(),
+                    latestVersion = parsedVer,
+                    downloadUrl = finalUrl,
+                    apkFileName = finalName
+                )
             }.getOrNull()
 
             if (res != null) {
@@ -372,6 +408,21 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadAndInstallUpdate(context: Context) {
         val cur = _uiState.value.updateInfo
         if (!cur.available || cur.downloading || cur.downloadUrl.isBlank()) return
+        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val fileName = cur.apkFileName.ifBlank { "AreneRoyale-update.apk" }
+        val outFile = File(dir, fileName)
+
+        // If user just returned from Unknown Sources settings and the APK is already cached, install directly
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            cur.error != null &&
+            outFile.exists() &&
+            outFile.length() > 100_000L &&
+            context.packageManager.canRequestPackageInstalls()
+        ) {
+            launchApkInstaller(context, outFile)
+            return
+        }
+
         _uiState.update { it.copy(updateInfo = cur.copy(downloading = true, downloadProgress = 0.02f, error = null)) }
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
@@ -401,9 +452,6 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     if (activeConn.responseCode !in 200..299) error("Erreur HTTP ${activeConn.responseCode}")
                     val total = activeConn.contentLengthLong.coerceAtLeast(1L)
-                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                    val fileName = cur.apkFileName.ifBlank { "AreneRoyale-update.apk" }
-                    val outFile = File(dir, fileName)
                     activeConn.inputStream.use { input ->
                         outFile.outputStream().use { output ->
                             val buf = ByteArray(16 * 1024)
@@ -431,23 +479,43 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(updateInfo = it.updateInfo.copy(downloading = false, downloadProgress = 1f, error = null))
                 }
                 withContext(Dispatchers.Main) {
-                    runCatching {
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(uri, "application/vnd.android.package-archive")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(installIntent)
-                    }.onFailure {
-                        _uiState.update { st ->
-                            st.copy(updateInfo = st.updateInfo.copy(error = "Installation refusée par Android"))
-                        }
-                    }
+                    launchApkInstaller(context, apkFile)
                 }
             }.onFailure {
                 _uiState.update {
                     it.copy(updateInfo = it.updateInfo.copy(downloading = false, downloadProgress = 0f, error = "Échec du téléchargement"))
                 }
+            }
+        }
+    }
+
+    private fun launchApkInstaller(context: Context, apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            _uiState.update { st ->
+                st.copy(updateInfo = st.updateInfo.copy(error = "Autorisez les sources inconnues puis réappuyez"))
+            }
+            runCatching {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(settingsIntent)
+            }
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(installIntent)
+            _uiState.update { st ->
+                st.copy(updateInfo = st.updateInfo.copy(error = null))
+            }
+        }.onFailure {
+            _uiState.update { st ->
+                st.copy(updateInfo = st.updateInfo.copy(error = "Installation refusée par Android"))
             }
         }
     }
@@ -466,15 +534,17 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun launchMatchWithCfg(cfg: MatchConfig) {
         val st = _uiState.value
+        val safeLoadout = GameCatalog.sanitizeLoadoutForLevel(st.loadout, st.profile.level)
         _uiState.update {
             it.copy(
+                loadout = safeLoadout,
                 loadingOverlayVisible = true,
                 loadingProgress = 0.05f,
                 loadingText = "Préparation de la partie…"
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            simulation.startMatch(cfg, st.loadout, st.settings, st.profile) { prog, msg ->
+            simulation.startMatch(cfg, safeLoadout, st.settings, st.profile) { prog, msg ->
                 _uiState.update { it.copy(loadingProgress = prog, loadingText = msg) }
             }
             val hud = simulation.buildHudState()
