@@ -22,6 +22,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -29,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -562,52 +565,12 @@ fun HudOverlay(
                 }
             }
 
-            if (hud.heldNadeTypes.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = centerWidth)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    hud.heldNadeTypes.forEach { nId ->
-                        val nd = GameCatalog.GRENADES.getOrElse(nId) { GameCatalog.GRENADES[0] }
-                        val selectedNade = nId == hud.currentNadeId
-                        Row(
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (selectedNade) Color(nd.colorHex).copy(alpha = 0.34f)
-                                    else AreneColors.DeepViolet.copy(alpha = 0.78f)
-                                )
-                                .border(
-                                    width = if (selectedNade) 2.dp else 1.dp,
-                                    color = if (selectedNade) AreneColors.GoldYellow else Color(nd.colorHex),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable { input.selectNadeTypeRequest = nId }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("hud_nade_type_$nId"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(nd.colorHex))
-                            )
-                            Image(
-                                painter = painterResource(R.drawable.ic_hud_grenade),
-                                contentDescription = nd.name,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
+            var nadeMenuOpen by remember { mutableStateOf(false) }
+            val arrowRot by animateFloatAsState(
+                targetValue = if (nadeMenuOpen) 180f else 0f,
+                animationSpec = tween(180),
+                label = "nadeArrowRot"
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -620,30 +583,107 @@ fun HudOverlay(
                         color = Color.White
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(AreneColors.DeepViolet.copy(alpha = 0.78f))
-                        .border(1.dp, Color(hud.currentNadeColor), RoundedCornerShape(6.dp))
-                        .clickable { input.cycleNadeEdge = true }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .testTag("hud_grenade_cycle")
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_hud_grenade),
-                        contentDescription = "Changer de grenade",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "${hud.nadesCount} ${hud.currentNadeName}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1
-                    )
+                Box {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(AreneColors.DeepViolet.copy(alpha = 0.84f))
+                            .border(
+                                width = if (nadeMenuOpen) 1.5.dp else 1.dp,
+                                color = if (nadeMenuOpen) AreneColors.GoldYellow else Color(hud.currentNadeColor),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable {
+                                if (hud.heldNadeTypes.isNotEmpty()) nadeMenuOpen = !nadeMenuOpen
+                                else input.cycleNadeEdge = true
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("hud_grenade_cycle")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(hud.currentNadeColor))
+                        )
+                        Image(
+                            painter = painterResource(R.drawable.ic_hud_grenade),
+                            contentDescription = "Sélectionner une grenade",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${hud.nadesCount} ${hud.currentNadeName}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = "Menu déroulant grenades",
+                            tint = AreneColors.GoldYellow,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .rotate(arrowRot)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = nadeMenuOpen,
+                        onDismissRequest = { nadeMenuOpen = false },
+                        modifier = Modifier
+                            .background(AreneColors.DeepViolet)
+                            .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    ) {
+                        hud.heldNadeTypes.forEach { nId ->
+                            val nd = GameCatalog.GRENADES.getOrElse(nId) { GameCatalog.GRENADES[0] }
+                            val selectedNade = nId == hud.currentNadeId
+                            DropdownMenuItem(
+                                modifier = Modifier
+                                    .background(if (selectedNade) Color(nd.colorHex).copy(alpha = 0.22f) else Color.Transparent)
+                                    .testTag("hud_nade_option_$nId"),
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(nd.colorHex))
+                                        )
+                                        Image(
+                                            painter = painterResource(R.drawable.ic_hud_grenade),
+                                            contentDescription = nd.name,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = nd.name,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selectedNade) FontWeight.Black else FontWeight.SemiBold,
+                                            color = if (selectedNade) AreneColors.GoldYellow else Color.White
+                                        )
+                                        if (selectedNade) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Équipée",
+                                                tint = AreneColors.GoldYellow,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    input.selectNadeTypeRequest = nId
+                                    nadeMenuOpen = false
+                                }
+                            )
+                        }
+                    }
                 }
             }
 

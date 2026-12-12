@@ -6,6 +6,8 @@ import android.util.Log
 object GlesShaders {
 
     val SKY_VERT = """#version 300 es
+        precision highp float;
+        precision highp int;
         layout(location = 0) in vec3 aPos;
         uniform mat4 uProj;
         uniform mat4 uViewRot;
@@ -19,6 +21,7 @@ object GlesShaders {
 
     val SKY_FRAG = """#version 300 es
         precision highp float;
+        precision highp int;
         in vec3 vDir;
         uniform vec3 uTop;
         uniform vec3 uHorizon;
@@ -59,6 +62,8 @@ object GlesShaders {
     """.trimIndent()
 
     val MESH_VERT = """#version 300 es
+        precision highp float;
+        precision highp int;
         layout(location = 0) in vec3 aPos;
         layout(location = 1) in vec3 aNorm;
         layout(location = 2) in vec2 aUv;
@@ -86,11 +91,15 @@ object GlesShaders {
             if (uSkinned == 1) {
                 float wSum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
                 if (wSum > 0.001) {
+                    int j0 = clamp(int(aJoints.x + 0.5), 0, 63);
+                    int j1 = clamp(int(aJoints.y + 0.5), 0, 63);
+                    int j2 = clamp(int(aJoints.z + 0.5), 0, 63);
+                    int j3 = clamp(int(aJoints.w + 0.5), 0, 63);
                     mat4 skinMat =
-                        uBones[int(aJoints.x)] * aWeights.x +
-                        uBones[int(aJoints.y)] * aWeights.y +
-                        uBones[int(aJoints.z)] * aWeights.z +
-                        uBones[int(aJoints.w)] * aWeights.w;
+                        uBones[j0] * aWeights.x +
+                        uBones[j1] * aWeights.y +
+                        uBones[j2] * aWeights.z +
+                        uBones[j3] * aWeights.w;
                     localPos = skinMat * localPos;
                     localNorm = mat3(skinMat) * localNorm;
                 }
@@ -102,7 +111,9 @@ object GlesShaders {
                 worldPos.y += w1 * 0.045 + w2 * 0.018;
             }
             vWorldPos = worldPos.xyz;
-            vNorm = normalize(mat3(uModel) * localNorm);
+            vec3 wn = mat3(uModel) * localNorm;
+            float wnLen = length(wn);
+            vNorm = wnLen > 0.0001 ? (wn / wnLen) : vec3(0.0, 1.0, 0.0);
             vUv = aUv;
             vColor = aColor;
             gl_Position = uViewProj * worldPos;
@@ -111,6 +122,8 @@ object GlesShaders {
 
     val MESH_FRAG = """#version 300 es
         precision highp float;
+        precision highp int;
+        precision highp sampler2D;
         in vec3 vWorldPos;
         in vec3 vNorm;
         in vec2 vUv;
@@ -181,7 +194,8 @@ object GlesShaders {
                 }
             }
 
-            vec3 n = normalize(vNorm);
+            float nLen = length(vNorm);
+            vec3 n = nLen > 0.0001 ? (vNorm / nLen) : vec3(0.0, 1.0, 0.0);
             if (!gl_FrontFacing) n = -n;
             vec3 sunN = normalize(uSunDir);
             vec3 lit;
@@ -231,6 +245,8 @@ object GlesShaders {
     """.trimIndent()
 
     val UNLIT_VERT = """#version 300 es
+        precision highp float;
+        precision highp int;
         layout(location = 0) in vec3 aPos;
         uniform mat4 uModel;
         uniform mat4 uViewProj;
@@ -240,7 +256,8 @@ object GlesShaders {
     """.trimIndent()
 
     val UNLIT_FRAG = """#version 300 es
-        precision mediump float;
+        precision highp float;
+        precision highp int;
         uniform vec4 uColor;
         out vec4 fragColor;
         void main() {

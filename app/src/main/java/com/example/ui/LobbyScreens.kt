@@ -1,6 +1,21 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,8 +27,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -23,16 +40,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.R
 import com.example.data.*
 
 @Composable
@@ -220,10 +242,20 @@ fun LobbyScreen(
                 }
             }
     ) {
-        val rightCardWidth = minOf(268.dp, (maxWidth * 0.42f).coerceAtLeast(200.dp))
-        val squadWidth = minOf(184.dp, (maxWidth * 0.28f).coerceAtLeast(140.dp))
-        val mapBarMaxWidth = (maxWidth - squadWidth - 44.dp).coerceAtLeast(200.dp)
-        val invDockMaxWidth = (maxWidth - rightCardWidth - 44.dp).coerceAtLeast(200.dp)
+        val rightCardWidth = minOf(208.dp, (maxWidth * 0.34f).coerceAtLeast(168.dp))
+        val squadWidth = minOf(168.dp, (maxWidth * 0.25f).coerceAtLeast(132.dp))
+        val invDockMaxWidth = (maxWidth - rightCardWidth - 40.dp).coerceAtLeast(180.dp)
+
+        var lobbyEntered by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { lobbyEntered = true }
+
+        val pulseInf = rememberInfiniteTransition(label = "lobbyPulse")
+        val playGlow by pulseInf.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.03f,
+            animationSpec = infiniteRepeatable(tween(1300), RepeatMode.Reverse),
+            label = "playScale"
+        )
 
         LobbyHeader(
             activeScreen = AppScreen.LOBBY,
@@ -235,22 +267,24 @@ fun LobbyScreen(
         )
 
         if (!isPaused) {
-            // Left Group / Squad Slots
-            Column(
+            // Top-Left Active Group / Squad Slots (no empty placeholder buttons)
+            AnimatedVisibility(
+                visible = lobbyEntered,
+                enter = fadeIn(tween(260)) + slideInHorizontally(tween(280)) { -it / 3 },
+                exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .statusBarsPadding()
-                    .padding(start = 14.dp, top = 66.dp)
-                    .width(squadWidth),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(start = 12.dp, top = 64.dp)
             ) {
-                val allyCount = if (matchCfg.teamMode == 1) (matchCfg.teamSizes.getOrElse(matchCfg.myTeam.coerceAtLeast(0)) { 2 } - 1).coerceAtLeast(0) else 0
-                SquadSlot(profile.name, "Niv. ${profile.level}", avatarColor, empty = false)
-                for (i in 1..3) {
-                    if (i <= allyCount) {
-                        SquadSlot("Allié $i", "Bot", AreneColors.CyanAccent, empty = false)
-                    } else {
-                        SquadSlot("Place libre", "Équipe / LAN", Color.Transparent, empty = true)
+                Column(
+                    modifier = Modifier.width(squadWidth),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    val allyCount = if (matchCfg.teamMode == 1) (matchCfg.teamSizes.getOrElse(matchCfg.myTeam.coerceAtLeast(0)) { 2 } - 1).coerceAtLeast(0) else 0
+                    SquadSlot(profile.name, "Niv. ${profile.level}", avatarColor)
+                    for (i in 1..allyCount) {
+                        SquadSlot("Allié $i", "Équipe", AreneColors.CyanAccent)
                     }
                 }
             }
@@ -266,13 +300,13 @@ fun LobbyScreen(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
-                        .padding(end = 16.dp, top = 66.dp)
+                        .padding(end = 14.dp, top = 64.dp)
                         .defaultMinSize(minHeight = 48.dp)
                         .clip(SlantedButtonShape(0.08f))
                         .background(AreneColors.CyanAccent.copy(alpha = 0.92f))
                         .border(1.5.dp, Color.White, SlantedButtonShape(0.08f))
                         .clickable(enabled = !updateInfo.downloading, onClick = onUpdateClick)
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                         .testTag("lobby_update_button"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -283,140 +317,253 @@ fun LobbyScreen(
                         fontFamily = BarlowDisplayFont,
                         fontWeight = FontWeight.Black,
                         fontStyle = FontStyle.Italic,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         color = Color(0xFF0A1633)
                     )
                 }
             }
 
-            // Bottom-Left Equipped Inventory Dock (tap any item for details & warnings)
+            // Compact Bottom-Left Equipped Inventory Dock (tap any item for details)
             val primaryStat = GameCatalog.WEAPON_STATS.getOrElse(loadout.startWeapon) { GameCatalog.WEAPON_STATS[6] }
             val meleeStat = GameCatalog.WEAPON_STATS.getOrElse(loadout.meleeWeapon) { GameCatalog.WEAPON_STATS[14] }
             val nadeCounts = loadout.nades.groupingBy { it }.eachCount()
-            Column(
+            AnimatedVisibility(
+                visible = lobbyEntered,
+                enter = fadeIn(tween(280)) + slideInVertically(tween(300)) { it / 2 },
+                exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .navigationBarsPadding()
-                    .padding(start = 14.dp, bottom = 14.dp)
-                    .widthIn(max = invDockMaxWidth),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .padding(start = 12.dp, bottom = 10.dp)
             ) {
-                Text(
-                    text = "INVENTAIRE ÉQUIPÉ · Toucher pour détails",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AreneColors.CyanAccent
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Column(
+                    modifier = Modifier.widthIn(max = invDockMaxWidth),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    InventoryDockChip(
-                        title = primaryStat.name,
-                        sub = if (loadout.dualPistol && primaryStat.cat == "Pistolet") "Double pistolet" else primaryStat.cat,
-                        accent = Color(primaryStat.rarityColorHex),
-                        tag = "lobby_inv_primary"
-                    ) { inspectWeapon = primaryStat }
-                    InventoryDockChip(
-                        title = meleeStat.name,
-                        sub = "Corps à corps",
-                        accent = AreneColors.GoldYellow,
-                        tag = "lobby_inv_melee"
-                    ) { inspectWeapon = meleeStat }
-                    nadeCounts.forEach { (nadeId, count) ->
-                        val nd = GameCatalog.GRENADES.getOrElse(nadeId) { GameCatalog.GRENADES[0] }
-                        InventoryDockChip(
-                            title = "×$count ${nd.name}",
-                            sub = "Grenade",
-                            accent = Color(nd.colorHex),
-                            tag = "lobby_inv_nade_$nadeId"
-                        ) { inspectNade = nd }
-                    }
-                }
-            }
-
-            // Right Map Bar (scrolls horizontally on narrow phones so it never overlaps squad list)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 166.dp)
-                    .widthIn(max = mapBarMaxWidth)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                GameCatalog.MAPS.forEach { m ->
-                    val on = m.id == matchCfg.mapIndex
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (on) AreneColors.CardViolet else Color(0xDD1F1249))
-                            .border(2.dp, if (on) AreneColors.GoldYellow else Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
-                            .clickable { onSelectMap(m.id) }
-                            .padding(horizontal = 11.dp, vertical = 7.dp)
-                            .testTag("map_chip_${m.key}"),
-                        contentAlignment = Alignment.Center
+                    Text(
+                        text = "ÉQUIPEMENT · Détails",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AreneColors.CyanAccent.copy(alpha = 0.9f)
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Text(
-                            text = m.name,
-                            fontFamily = BarlowDisplayFont,
-                            fontWeight = FontWeight.Black,
-                            fontStyle = FontStyle.Italic,
-                            fontSize = 12.sp,
-                            color = if (on) AreneColors.GoldYellow else Color.White
-                        )
+                        InventoryDockChip(
+                            title = primaryStat.name,
+                            sub = if (loadout.dualPistol && primaryStat.cat == "Pistolet") "Double" else primaryStat.cat,
+                            accent = Color(primaryStat.rarityColorHex),
+                            tag = "lobby_inv_primary"
+                        ) { inspectWeapon = primaryStat }
+                        InventoryDockChip(
+                            title = meleeStat.name,
+                            sub = "CàC",
+                            accent = AreneColors.GoldYellow,
+                            tag = "lobby_inv_melee"
+                        ) { inspectWeapon = meleeStat }
+                        nadeCounts.forEach { (nadeId, count) ->
+                            val nd = GameCatalog.GRENADES.getOrElse(nadeId) { GameCatalog.GRENADES[0] }
+                            InventoryDockChip(
+                                title = "×$count ${nd.name}",
+                                sub = "Gren.",
+                                accent = Color(nd.colorHex),
+                                tag = "lobby_inv_nade_$nadeId"
+                            ) { inspectNade = nd }
+                        }
                     }
                 }
             }
 
-            // Right Mode Summary Card
+            // Compact Dynamic Right Stack: Map Dropdown + Mode Card above Play button
             val modeTitle = if (matchCfg.teamMode == 1) "ÉQUIPE" else if (matchCfg.isRespawn) "MATCH À MORT" else "SOLO"
-            val mapName = GameCatalog.MAPS[matchCfg.mapIndex].name
+            val currentMap = GameCatalog.MAPS.getOrElse(matchCfg.mapIndex) { GameCatalog.MAPS[0] }
             val ruleName = if (matchCfg.teamMode == 1) GameCatalog.TMODE_NAMES[matchCfg.teamRule] else "${matchCfg.totalPlayers}J"
-            Row(
+            var mapDropdownOpen by remember { mutableStateOf(false) }
+            val mapArrowRot by animateFloatAsState(
+                targetValue = if (mapDropdownOpen) 180f else 0f,
+                animationSpec = tween(180),
+                label = "mapArrowRot"
+            )
+
+            AnimatedVisibility(
+                visible = lobbyEntered,
+                enter = fadeIn(tween(280)) + slideInHorizontally(tween(300)) { it / 3 },
+                exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 82.dp)
-                    .width(rightCardWidth)
-                    .height(78.dp)
-                    .clip(SlantedButtonShape(0.03f))
-                    .background(AreneColors.CardViolet.copy(alpha = 0.94f))
-                    .clickable(onClick = onOpenModes)
-                    .padding(10.dp)
-                    .testTag("mode_summary_card"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(end = 14.dp, bottom = 70.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(AreneColors.CyanAccent.copy(alpha = 0.4f), AreneColors.MagentaHot.copy(alpha = 0.5f))
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier.width(rightCardWidth),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Default.Public, contentDescription = "Modes de jeu", tint = AreneColors.GoldYellow, modifier = Modifier.size(32.dp))
-                }
-                Column {
-                    Text("MODE", fontSize = 10.sp, color = AreneColors.CyanAccent, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = modeTitle,
-                        fontFamily = BarlowDisplayFont,
-                        fontWeight = FontWeight.Black,
-                        fontStyle = FontStyle.Italic,
-                        fontSize = 19.sp,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "$mapName · $ruleName ›",
-                        fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
+                    // Compact Map Dropdown Selector
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(AreneColors.CardViolet.copy(alpha = 0.92f))
+                                .border(
+                                    width = if (mapDropdownOpen) 1.8.dp else 1.2.dp,
+                                    color = if (mapDropdownOpen) AreneColors.GoldYellow else AreneColors.CyanAccent.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(9.dp)
+                                )
+                                .clickable { mapDropdownOpen = !mapDropdownOpen }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("lobby_map_dropdown"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Map,
+                                    contentDescription = "Terrain",
+                                    tint = AreneColors.CyanAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "TERRAIN",
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AreneColors.CyanAccent
+                                    )
+                                    Text(
+                                        text = currentMap.name,
+                                        fontFamily = BarlowDisplayFont,
+                                        fontWeight = FontWeight.Black,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = 13.sp,
+                                        color = AreneColors.GoldYellow,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Choisir le terrain",
+                                tint = AreneColors.GoldYellow,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .rotate(mapArrowRot)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = mapDropdownOpen,
+                            onDismissRequest = { mapDropdownOpen = false },
+                            modifier = Modifier
+                                .width(rightCardWidth)
+                                .background(AreneColors.DeepViolet)
+                                .border(1.5.dp, AreneColors.CyanAccent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        ) {
+                            GameCatalog.MAPS.forEach { m ->
+                                val selectedMap = m.id == matchCfg.mapIndex
+                                DropdownMenuItem(
+                                    modifier = Modifier
+                                        .background(if (selectedMap) AreneColors.GoldYellow.copy(alpha = 0.16f) else Color.Transparent)
+                                        .testTag("map_chip_${m.key}"),
+                                    text = {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = m.name,
+                                                    fontFamily = BarlowDisplayFont,
+                                                    fontWeight = FontWeight.Black,
+                                                    fontStyle = FontStyle.Italic,
+                                                    fontSize = 13.sp,
+                                                    color = if (selectedMap) AreneColors.GoldYellow else Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (m.undergroundOnly) {
+                                                    Text(
+                                                        text = "Sous-sol · Pas de cargo",
+                                                        fontSize = 9.sp,
+                                                        color = AreneColors.CyanAccent
+                                                    )
+                                                }
+                                            }
+                                            if (selectedMap) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Sélectionné",
+                                                    tint = AreneColors.GoldYellow,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        onSelectMap(m.id)
+                                        mapDropdownOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Compact Mode Summary Card
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp)
+                            .clip(SlantedButtonShape(0.04f))
+                            .background(AreneColors.CardViolet.copy(alpha = 0.94f))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), SlantedButtonShape(0.04f))
+                            .clickable(onClick = onOpenModes)
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .testTag("mode_summary_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(AreneColors.CyanAccent.copy(alpha = 0.42f), AreneColors.MagentaHot.copy(alpha = 0.52f))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Public, contentDescription = "Modes de jeu", tint = AreneColors.GoldYellow, modifier = Modifier.size(22.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("MODE", fontSize = 8.sp, color = AreneColors.CyanAccent, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = modeTitle,
+                                fontFamily = BarlowDisplayFont,
+                                fontWeight = FontWeight.Black,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 15.sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$ruleName · Changer ›",
+                                fontSize = 10.sp,
+                                color = Color.White.copy(alpha = 0.82f),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         } else {
@@ -510,27 +657,29 @@ fun LobbyScreen(
             }
         }
 
-        // Play / Resume Button
+        // Compact Animated Play / Resume Button
         Button(
             onClick = onPlayOrResume,
             shape = SlantedButtonShape(0.05f),
             colors = ButtonDefaults.buttonColors(containerColor = AreneColors.GoldYellow, contentColor = Color(0xFF1A0B4A)),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 14.dp)
+                .padding(end = 14.dp, bottom = 12.dp)
                 .width(rightCardWidth)
-                .height(60.dp)
+                .height(48.dp)
+                .scale(if (isPaused) 1f else playGlow)
                 .testTag("play_resume_button")
         ) {
-            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(26.dp))
-            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(21.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 text = if (isPaused) "REPRENDRE" else "JOUER",
                 fontFamily = BarlowDisplayFont,
                 fontWeight = FontWeight.Black,
                 fontStyle = FontStyle.Italic,
-                fontSize = 28.sp
+                fontSize = 21.sp
             )
         }
 
@@ -575,32 +724,36 @@ private fun InventoryDockChip(
     tag: String,
     onClick: () -> Unit
 ) {
-    Row(
+    Box(
         modifier = Modifier
             .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(AreneColors.CardViolet.copy(alpha = 0.88f))
-            .border(1.5.dp, accent, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag(tag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp)
+        contentAlignment = Alignment.CenterStart
     ) {
-        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(accent))
-        Column {
-            Text(
-                text = title,
-                fontFamily = BarlowDisplayFont,
-                fontWeight = FontWeight.Black,
-                fontStyle = FontStyle.Italic,
-                fontSize = 12.sp,
-                color = Color.White,
-                maxLines = 1
-            )
-            Text(text = sub, fontSize = 10.sp, color = Color.White.copy(alpha = 0.72f))
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(AreneColors.CardViolet.copy(alpha = 0.88f))
+                .border(1.2.dp, accent, RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(accent))
+            Column {
+                Text(
+                    text = title,
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 11.sp,
+                    color = Color.White,
+                    maxLines = 1
+                )
+                Text(text = sub, fontSize = 9.sp, color = Color.White.copy(alpha = 0.72f), maxLines = 1)
+            }
         }
-        Icon(Icons.Default.Info, contentDescription = "Détails", tint = accent, modifier = Modifier.size(14.dp))
     }
 }
 
@@ -655,6 +808,14 @@ private fun InspectItemDialog(
     )
 }
 
+private data class TutorialPageData(
+    val title: String,
+    @DrawableRes val captureRes: Int,
+    val captureDesc: String,
+    val bullets: String,
+    val gaugesHint: String
+)
+
 @Composable
 private fun TutorialModalDialog(
     onConfirmPlay: (Boolean) -> Unit,
@@ -662,22 +823,41 @@ private fun TutorialModalDialog(
 ) {
     val pages = remember {
         listOf(
-            "DÉPLACEMENT, SPRINT & JETPACK" to
-                "• Utilisez le joystick à gauche pour bouger.\n" +
-                "• Le bouton Sprint accélère : l'énergie ne baisse qu'en sprintant ou en esquivant.\n" +
-                "• 1er appui sur Saut = saut normal.\n" +
-                "• 2e appui sur Saut en l'air = active le Jetpack !",
-            "VISÉE (TOGGLE) & ESQUIVE" to
-                "• Le bouton Viser fonctionne en bascule : un appui verrouille le zoom pour viser avec précision (le déplacement est bloqué tant qu'il est actif).\n" +
-                "• Appuyez une 2e fois pour quitter la visée.\n" +
-                "• À gauche, pompez rapidement Esquive pour glisser latéralement.",
-            "ARMES, COUTEAU & GRENADES" to
-                "• Maintenez Tir pour tirer en continu tout en dirigeant la vue.\n" +
-                "• Équipez le Couteau pour frapper au corps à corps (animé en 1re et 3e personne).\n" +
-                "• Maintenez Grenade pour voir la courbe d'atterrissage ; touchez les mini-icônes au-dessus du badge pour changer de type.",
-            "SURVIE, COFFRES & CARGO" to
-                "• Les coffres ouverts se referment et se réapprovisionnent automatiquement après 25 secondes.\n" +
-                "• La règle Apparition Cargo est configurable dans Modes de jeu (désactivée en mode Réapparition et dans Neige Sous-sol)."
+            TutorialPageData(
+                title = "DÉPLACEMENT, JAUGES & JETPACK",
+                captureRes = R.drawable.img_tut_move,
+                captureDesc = "Capture des commandes de déplacement, sprint, jetpack et jauges",
+                bullets = "• Joystick gauche : avancer/pivoter.\n" +
+                    "• Sprint (à droite) : vitesse accrue.\n" +
+                    "• Saut : 1er appui = saut normal · 2e appui en l'air = Jetpack !",
+                gaugesHint = "Jauges : Bleu = Bouclier · Vert = PV · Fines barres = Carburant Jetpack & Endurance (ne baisse qu'en sprint ou esquive)."
+            ),
+            TutorialPageData(
+                title = "VISÉE VERROUILLÉE & ESQUIVE",
+                captureRes = R.drawable.img_tut_aim,
+                captureDesc = "Capture de la visée zoom verrouillée et du bouton Esquive",
+                bullets = "• Bouton Viser (bascule) : 1er appui verrouille le zoom (déplacement bloqué) · 2e appui déverrouille.\n" +
+                    "• À gauche, pompez Esquive rapidement pour glisser de gauche à droite.",
+                gaugesHint = "L'esquive clignotante consomme l'Endurance (barre fine verte) et s'arrête dès que vous cessez de pomper."
+            ),
+            TutorialPageData(
+                title = "TIR, COUTEAU & MENU GRENADES",
+                captureRes = R.drawable.img_tut_weapons,
+                captureDesc = "Capture du bouton Tir, des emplacements d'armes, du couteau et de la courbe de grenade",
+                bullets = "• Maintenez Tir pour tirer en continu tout en glissant pour viser.\n" +
+                    "• Emplacements du bas : tapez pour équiper (Couteau inclus), appui long pour jeter.\n" +
+                    "• Maintenez Grenade pour viser la courbe ; touchez le badge grenade pour ouvrir le menu déroulant.",
+                gaugesHint = "Chaque type de grenade produit son effet unique (explosion, fumigène, gaz toxique, dôme bouclier, incendiaire)."
+            ),
+            TutorialPageData(
+                title = "CARTE, CLASSEMENT, COFFRES & CARGO",
+                captureRes = R.drawable.img_tut_world,
+                captureDesc = "Capture de la mini-carte, du classement en direct, du chrono, des coffres et du cargo",
+                bullets = "• Haut gauche : Mini-carte, survivants, éliminations et Classement en direct dépliable.\n" +
+                    "• Haut centre : Chrono de manche (bip d'alerte dans les dernières secondes).\n" +
+                    "• Coffres dorés : se réapprovisionnent après 25 s · Cargo configurable dans Modes.",
+                gaugesHint = "Restez dans la zone de sécurité bleue sur la mini-carte et visez la tête pour un Headshot !"
+            )
         )
     }
     var page by remember { mutableIntStateOf(0) }
@@ -687,12 +867,13 @@ private fun TutorialModalDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 460.dp)
+                .widthIn(max = 520.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(AreneColors.DeepViolet)
                 .border(2.dp, AreneColors.CyanAccent, RoundedCornerShape(14.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(14.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -700,43 +881,86 @@ private fun TutorialModalDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "GUIDE DU COMBATTANT",
+                    text = "GUIDE VISUEL DU COMBATTANT",
                     fontFamily = BarlowDisplayFont,
                     fontWeight = FontWeight.Black,
                     fontStyle = FontStyle.Italic,
-                    fontSize = 18.sp,
+                    fontSize = 17.sp,
                     color = AreneColors.GoldYellow
                 )
-                Text(
-                    text = "${page + 1}/${pages.size}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Black,
-                    color = AreneColors.CyanAccent
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    pages.indices.forEach { idx ->
+                        Box(
+                            modifier = Modifier
+                                .size(width = if (idx == page) 16.dp else 7.dp, height = 7.dp)
+                                .clip(CircleShape)
+                                .background(if (idx == page) AreneColors.GoldYellow else Color.White.copy(alpha = 0.28f))
+                        )
+                    }
+                    Text(
+                        text = "${page + 1}/${pages.size}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        color = AreneColors.CyanAccent
+                    )
+                }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(AreneColors.CardViolet.copy(alpha = 0.85f))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = pages[page].first,
-                    fontFamily = BarlowDisplayFont,
-                    fontWeight = FontWeight.Black,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 15.sp,
-                    color = AreneColors.CyanAccent
-                )
-                Text(
-                    text = pages[page].second,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    color = Color.White
-                )
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+                label = "tutPageAnim"
+            ) { currentIdx ->
+                val pg = pages[currentIdx]
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AreneColors.CardViolet.copy(alpha = 0.88f))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = pg.title,
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 14.sp,
+                        color = AreneColors.CyanAccent
+                    )
+                    Image(
+                        painter = painterResource(pg.captureRes),
+                        contentDescription = pg.captureDesc,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 108.dp, max = 148.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.5.dp, AreneColors.GoldYellow.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                    )
+                    Text(
+                        text = pg.bullets,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = Color.White
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(AreneColors.CyanAccent.copy(alpha = 0.14f))
+                            .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = pg.gaugesHint,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AreneColors.GoldYellow,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
             }
 
             Row(
@@ -752,7 +976,7 @@ private fun TutorialModalDialog(
                     onCheckedChange = { dontShowAgain = it },
                     colors = CheckboxDefaults.colors(checkedColor = AreneColors.GoldYellow)
                 )
-                Text("Ne plus me le montrer", color = Color.White, fontSize = 13.sp)
+                Text("Ne plus me le montrer", color = Color.White, fontSize = 12.sp)
             }
 
             Row(
@@ -793,22 +1017,23 @@ private fun TutorialModalDialog(
 }
 
 @Composable
-private fun SquadSlot(name: String, sub: String, color: Color, empty: Boolean) {
+private fun SquadSlot(name: String, sub: String, color: Color) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(38.dp)
             .clip(SlantedButtonShape(0.05f))
-            .background(if (empty) Color.White.copy(alpha = 0.08f) else AreneColors.CardViolet.copy(alpha = 0.85f))
-            .padding(horizontal = 12.dp),
+            .background(AreneColors.CardViolet.copy(alpha = 0.86f))
+            .border(1.dp, color.copy(alpha = 0.45f), SlantedButtonShape(0.05f))
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(24.dp)
+                .size(20.dp)
                 .clip(CircleShape)
-                .background(if (empty) Color.White.copy(alpha = 0.16f) else color)
+                .background(color)
         )
         Column {
             Text(
@@ -816,10 +1041,12 @@ private fun SquadSlot(name: String, sub: String, color: Color, empty: Boolean) {
                 fontFamily = BarlowDisplayFont,
                 fontWeight = FontWeight.Black,
                 fontStyle = FontStyle.Italic,
-                fontSize = 13.sp,
-                color = if (empty) Color.White.copy(alpha = 0.5f) else Color.White
+                fontSize = 12.sp,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Text(text = sub, fontSize = 10.sp, color = AreneColors.CyanAccent)
+            Text(text = sub, fontSize = 9.sp, color = AreneColors.CyanAccent)
         }
     }
 }
