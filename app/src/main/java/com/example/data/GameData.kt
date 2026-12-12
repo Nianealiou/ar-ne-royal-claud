@@ -100,11 +100,23 @@ data class GrenadeDef(
     val tip: String = ""
 )
 
+enum class UpdateCheckStatus {
+    CHECKING,
+    UPDATE_AVAILABLE,
+    UP_TO_DATE,
+    OFFLINE
+}
+
 data class AppUpdateInfo(
+    val status: UpdateCheckStatus = UpdateCheckStatus.CHECKING,
     val checked: Boolean = false,
     val available: Boolean = false,
+    val currentVersion: String = "",
+    val currentBuild: Int = 1,
     val latestVersion: String = "",
+    val latestBuild: Int = 0,
     val downloadUrl: String = "",
+    val releasePageUrl: String = "",
     val apkFileName: String = "",
     val downloading: Boolean = false,
     val downloadProgress: Float = 0f,

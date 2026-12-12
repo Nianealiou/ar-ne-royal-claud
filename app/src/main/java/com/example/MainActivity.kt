@@ -99,11 +99,14 @@ class MainActivity : ComponentActivity() {
                             settings = ui.settings,
                             selectedSetTab = ui.selectedSetTab,
                             showCreditsDialog = ui.showCreditsDialog,
+                            updateInfo = ui.updateInfo,
                             onSelectTab = viewModel::navigateTo,
                             onRenameProfile = viewModel::renameProfile,
                             onSelectSetTab = viewModel::setSetTab,
                             onUpdateSettings = viewModel::updateSettings,
                             onToggleCredits = viewModel::setShowCredits,
+                            onCheckUpdates = viewModel::checkForUpdates,
+                            onUpdateClick = { viewModel.downloadAndInstallUpdate(this@MainActivity) },
                             onBack = { viewModel.handleBackPressed() }
                         )
                         AppScreen.MODES -> ModesScreen(

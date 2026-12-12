@@ -10,6 +10,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,6 +27,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.data.*
 import kotlin.math.roundToInt
 
@@ -344,19 +350,24 @@ fun SettingsScreen(
     settings: SettingsState,
     selectedSetTab: Int,
     showCreditsDialog: Boolean,
+    updateInfo: AppUpdateInfo = AppUpdateInfo(),
     onSelectTab: (AppScreen) -> Unit,
     onRenameProfile: (String) -> Unit,
     onSelectSetTab: (Int) -> Unit,
     onUpdateSettings: ((SettingsState) -> SettingsState) -> Unit,
     onToggleCredits: (Boolean) -> Unit,
+    onCheckUpdates: () -> Unit = {},
+    onUpdateClick: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
+    val localVer = updateInfo.currentVersion.ifBlank { BuildConfig.VERSION_NAME }
+    val localBuild = if (updateInfo.currentBuild > 0) updateInfo.currentBuild else BuildConfig.VERSION_CODE
 
     if (showCreditsDialog) {
         AlertDialog(
             onDismissRequest = { onToggleCredits(false) },
-            title = { Text("Crédits — Arène Royale v8.2", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black) },
+            title = { Text("Crédits — Arène Royale v$localVer", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black) },
             text = {
                 Text(
                     "• Personnages, animations (UAL 1 & 2), coffre, kits : Quaternius (CC0)\n" +
@@ -415,6 +426,29 @@ fun SettingsScreen(
                         color = if (on) Color(0xFF1A0B4A) else Color.White
                     )
                 }
+            }
+            Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(AreneColors.DeepViolet.copy(alpha = 0.85f))
+                    .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("settings_version_badge")
+            ) {
+                Text(
+                    text = "VERSION",
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 10.sp,
+                    color = AreneColors.CyanAccent
+                )
+                Text(
+                    text = "v$localVer (build $localBuild)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
             }
         }
 
@@ -508,6 +542,97 @@ fun SettingsScreen(
                         SlantedOptionButton("Désactivée", !settings.aimAssist, "ctl_aa_off") { onUpdateSettings { it.copy(aimAssist = false) } }
                     }
                 }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            SettingsVersionUpdateCard(
+                localVer = localVer,
+                localBuild = localBuild,
+                updateInfo = updateInfo,
+                onCheckUpdates = onCheckUpdates,
+                onUpdateClick = onUpdateClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsVersionUpdateCard(
+    localVer: String,
+    localBuild: Int,
+    updateInfo: AppUpdateInfo,
+    onCheckUpdates: () -> Unit,
+    onUpdateClick: () -> Unit
+) {
+    val (statusIcon, statusColor, statusLabel) = when (updateInfo.status) {
+        UpdateCheckStatus.CHECKING -> Triple(Icons.Default.Refresh, AreneColors.CyanAccent, "Vérification des mises à jour…")
+        UpdateCheckStatus.UPDATE_AVAILABLE -> Triple(Icons.Default.SystemUpdate, AreneColors.GoldYellow, "Nouvelle version v${updateInfo.latestVersion} disponible")
+        UpdateCheckStatus.UP_TO_DATE -> Triple(Icons.Default.CheckCircle, Color(0xFF2EEA6C), "Vous êtes à jour · v$localVer")
+        UpdateCheckStatus.OFFLINE -> Triple(Icons.Default.CloudOff, Color(0xFFFFB74D), "Hors ligne · v$localVer")
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(AreneColors.CardViolet.copy(alpha = 0.78f))
+            .border(1.dp, statusColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            .padding(10.dp)
+            .testTag("settings_version_card"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        SectionLabel("Version installée : v$localVer (build $localBuild)")
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(statusIcon, contentDescription = null, tint = statusColor, modifier = Modifier.size(16.dp))
+            Text(
+                text = statusLabel,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = statusColor
+            )
+        }
+        val errMsg = updateInfo.error
+        if (!errMsg.isNullOrBlank()) {
+            Text(
+                text = errMsg,
+                fontSize = 11.sp,
+                color = Color(0xFFFF8A80)
+            )
+        }
+        if (updateInfo.available) {
+            val btnLabel = when {
+                updateInfo.downloading -> "Téléchargement ${(updateInfo.downloadProgress * 100).toInt()}%"
+                updateInfo.error != null -> "Réessayer MAJ v${updateInfo.latestVersion}"
+                else -> "Mettre à jour vers v${updateInfo.latestVersion}"
+            }
+            Button(
+                onClick = onUpdateClick,
+                enabled = !updateInfo.downloading,
+                shape = SlantedButtonShape(0.05f),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AreneColors.CyanAccent,
+                    contentColor = Color(0xFF0A1633)
+                ),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_update_button")
+            ) {
+                Text(btnLabel, fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic)
+            }
+        } else {
+            OutlinedButton(
+                onClick = onCheckUpdates,
+                enabled = updateInfo.status != UpdateCheckStatus.CHECKING,
+                shape = SlantedButtonShape(0.05f),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_check_update_button")
+            ) {
+                Text(
+                    text = if (updateInfo.status == UpdateCheckStatus.CHECKING) "Vérification…" else "Vérifier les mises à jour",
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    color = AreneColors.CyanAccent
+                )
             }
         }
     }

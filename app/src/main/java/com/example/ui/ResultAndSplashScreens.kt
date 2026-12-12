@@ -12,6 +12,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,10 +34,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppUpdateInfo
 import com.example.data.EndMatchResult
 import com.example.data.ProfileState
+import com.example.data.UpdateCheckStatus
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
@@ -48,13 +55,29 @@ fun SplashScreen(
     onTapPlay: () -> Unit
 ) {
     var revealCredit by remember { mutableStateOf(false) }
-    var showPlayButton by remember { mutableStateOf(false) }
+    var minSplashElapsed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(2000L)
         revealCredit = true
-        delay(900L + 2000L)
-        showPlayButton = true
+        delay(900L + 1600L)
+        minSplashElapsed = true
     }
+
+    val checkSettled = updateInfo.status != UpdateCheckStatus.CHECKING
+    var showPlayButton by remember { mutableStateOf(false) }
+    LaunchedEffect(checkSettled, minSplashElapsed, updateInfo.status) {
+        if (!checkSettled || !minSplashElapsed) {
+            showPlayButton = false
+        } else if (updateInfo.status == UpdateCheckStatus.UPDATE_AVAILABLE) {
+            delay(1100L)
+            showPlayButton = true
+        } else {
+            showPlayButton = true
+        }
+    }
+
+    val localVer = updateInfo.currentVersion.ifBlank { BuildConfig.VERSION_NAME }
+    val localBuild = if (updateInfo.currentBuild > 0) updateInfo.currentBuild else BuildConfig.VERSION_CODE
 
     val veilAlpha by animateFloatAsState(
         targetValue = if (revealCredit) 0f else 1f,
@@ -76,7 +99,7 @@ fun SplashScreen(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                enabled = ready && showPlayButton,
+                enabled = ready && checkSettled && showPlayButton && !updateInfo.downloading,
                 onClick = onTapPlay
             )
             .testTag("splash_screen")
@@ -162,12 +185,12 @@ fun SplashScreen(
             }
         }
 
-        // Bottom-Left compact Progress Bar
+        // Bottom-Left compact Progress Bar + Visible Installed Version
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .safeDrawingPadding()
-                .padding(start = 20.dp, bottom = 18.dp)
+                .padding(start = 20.dp, bottom = 14.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -185,9 +208,17 @@ fun SplashScreen(
             }
             Spacer(Modifier.height(6.dp))
             Text(text = statusText, color = Color.White.copy(alpha = 0.88f), fontSize = 12.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Version v$localVer (build $localBuild)",
+                color = AreneColors.CyanAccent.copy(alpha = 0.9f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.testTag("splash_version_text")
+            )
         }
 
-        // Bottom-Right Update + Tap to Play CTA (clear of bottom-center "creat by MAN99" banner)
+        // Bottom-Right Update Status / Action + Tap to Play CTA (clear of bottom-center "creat by MAN99" banner)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -196,47 +227,132 @@ fun SplashScreen(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (updateInfo.available) {
-                val updateLabel = when {
-                    updateInfo.downloading -> "TÉLÉCHARGEMENT ${(updateInfo.downloadProgress * 100).toInt()}%"
-                    updateInfo.error != null -> "RÉESSAYER MAJ v${updateInfo.latestVersion}"
-                    else -> "MISE À JOUR v${updateInfo.latestVersion}"
-                }
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(SlantedButtonShape(0.08f))
-                        .background(AreneColors.CyanAccent.copy(alpha = 0.92f))
-                        .border(1.5.dp, Color.White, SlantedButtonShape(0.08f))
-                        .clickable(enabled = !updateInfo.downloading, onClick = onUpdateClick)
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .testTag("splash_update_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = updateLabel,
-                        fontFamily = BarlowDisplayFont,
-                        fontWeight = FontWeight.Black,
-                        fontStyle = FontStyle.Italic,
-                        fontSize = 14.sp,
-                        color = Color(0xFF0A1633)
-                    )
-                }
-                val errMsg = updateInfo.error
-                if (!errMsg.isNullOrBlank()) {
-                    Text(
-                        text = errMsg,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFFFD56A),
+            when (updateInfo.status) {
+                UpdateCheckStatus.CHECKING -> {
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xCC1A0B2E))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xCC0E0728))
+                            .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("splash_status_badge"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Vérification des mises à jour",
+                            tint = AreneColors.CyanAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Vérification MAJ… · v$localVer",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+                UpdateCheckStatus.UPDATE_AVAILABLE -> {
+                    val updateLabel = when {
+                        updateInfo.downloading -> "TÉLÉCHARGEMENT ${(updateInfo.downloadProgress * 100).toInt()}%"
+                        updateInfo.error != null -> "RÉESSAYER MAJ v${updateInfo.latestVersion}"
+                        else -> "METTRE À JOUR VERS v${updateInfo.latestVersion}"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(SlantedButtonShape(0.08f))
+                            .background(AreneColors.CyanAccent.copy(alpha = 0.95f))
+                            .border(1.5.dp, Color.White, SlantedButtonShape(0.08f))
+                            .clickable(enabled = !updateInfo.downloading, onClick = onUpdateClick)
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("splash_update_button"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.SystemUpdate,
+                            contentDescription = "Mettre à jour",
+                            tint = Color(0xFF0A1633),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = updateLabel,
+                            fontFamily = BarlowDisplayFont,
+                            fontWeight = FontWeight.Black,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 14.sp,
+                            color = Color(0xFF0A1633)
+                        )
+                    }
+                    val errMsg = updateInfo.error
+                    if (!errMsg.isNullOrBlank()) {
+                        Text(
+                            text = errMsg,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFFFD56A),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xCC1A0B2E))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                UpdateCheckStatus.UP_TO_DATE -> {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xCC0A2618))
+                            .border(1.dp, Color(0xFF2EEA6C).copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("splash_status_badge"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.CheckCircle,
+                            contentDescription = "À jour",
+                            tint = Color(0xFF2EEA6C),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Vous êtes à jour · v$localVer",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF9EFFBE)
+                        )
+                    }
+                }
+                UpdateCheckStatus.OFFLINE -> {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xCC1E182E))
+                            .border(1.dp, Color(0xFFFFB74D).copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("splash_status_badge"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.CloudOff,
+                            contentDescription = "Hors ligne",
+                            tint = Color(0xFFFFB74D),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Hors ligne · v$localVer",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFFD89B)
+                        )
+                    }
                 }
             }
-            if (ready && showPlayButton) {
+
+            if (ready && checkSettled && showPlayButton && !updateInfo.downloading) {
                 Box(
                     modifier = Modifier
                         .defaultMinSize(minHeight = 48.dp)
