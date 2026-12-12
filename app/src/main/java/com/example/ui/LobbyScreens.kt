@@ -134,48 +134,91 @@ fun LobbyHeader(
             )
         }
 
-        // Profile Pill
-        Row(
+        ProfileBadgePill(
+            profile = profile,
+            avatarColor = avatarColor,
+            onRenameProfile = onRenameProfile
+        )
+        }
+    }
+}
+
+@Composable
+fun ProfileBadgePill(
+    profile: ProfileState,
+    avatarColor: Color,
+    onRenameProfile: (String) -> Unit
+) {
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var draftName by remember(profile.name) { mutableStateOf(profile.name) }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Nom du joueur", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black) },
+            text = {
+                OutlinedTextField(
+                    value = draftName,
+                    onValueChange = { draftName = it.take(16) },
+                    singleLine = true,
+                    label = { Text("Pseudo") },
+                    modifier = Modifier.testTag("profile_name_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameProfile(draftName)
+                        showRenameDialog = false
+                    },
+                    modifier = Modifier.testTag("profile_name_save_button")
+                ) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Annuler") }
+            }
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(SlantedButtonShape(0.06f))
+            .background(AreneColors.CardViolet.copy(alpha = 0.85f))
+            .clickable { showRenameDialog = true }
+            .padding(start = 8.dp, end = 14.dp, top = 5.dp, bottom = 5.dp)
+            .testTag("profile_badge_button"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
             modifier = Modifier
-                .clip(SlantedButtonShape(0.06f))
-                .background(AreneColors.CardViolet.copy(alpha = 0.85f))
-                .clickable { showRenameDialog = true }
-                .padding(start = 8.dp, end = 14.dp, top = 5.dp, bottom = 5.dp)
-                .testTag("profile_badge_button"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(avatarColor)
+                .border(2.5.dp, AreneColors.GoldYellow, CircleShape)
+        )
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = profile.name,
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 14.sp,
+                    color = Color.White
+                )
+                Icon(Icons.Default.Edit, contentDescription = "Modifier le profil", tint = AreneColors.CyanAccent, modifier = Modifier.size(12.dp))
+            }
+            Text(text = "Niv. ${profile.level}", fontSize = 11.sp, color = AreneColors.CyanAccent)
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(avatarColor)
-                    .border(2.5.dp, AreneColors.GoldYellow, CircleShape)
-            )
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = profile.name,
-                        fontFamily = BarlowDisplayFont,
-                        fontWeight = FontWeight.Black,
-                        fontStyle = FontStyle.Italic,
-                        fontSize = 14.sp,
-                        color = Color.White
-                    )
-                    Icon(Icons.Default.Edit, contentDescription = "Modifier le profil", tint = AreneColors.CyanAccent, modifier = Modifier.size(12.dp))
-                }
-                Text(text = "Niv. ${profile.level}", fontSize = 11.sp, color = AreneColors.CyanAccent)
-                Box(
-                    modifier = Modifier
-                        .width(104.dp)
-                        .height(5.dp)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                ) {
-                    val frac = (profile.xp.toFloat() / profile.xpForNext()).coerceIn(0f, 1f)
-                    Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(frac).background(AreneColors.GoldYellow))
-                }
+                    .width(104.dp)
+                    .height(5.dp)
+                    .background(Color.Black.copy(alpha = 0.55f))
+            ) {
+                val frac = (profile.xp.toFloat() / profile.xpForNext()).coerceIn(0f, 1f)
+                Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(frac).background(AreneColors.GoldYellow))
             }
-        }
         }
     }
 }
@@ -328,9 +371,6 @@ fun LobbyScreen(
             }
 
             // Compact Bottom-Left Equipped Inventory Dock (matches in-game HUD: Grenades above 5 Weapon Slots)
-            val meleeStat = GameCatalog.WEAPON_STATS.getOrNull(loadout.meleeWeapon)
-            val primaryStat = GameCatalog.WEAPON_STATS.getOrNull(loadout.startWeapon)
-            val nadeCounts = loadout.nades.groupingBy { it }.eachCount()
             AnimatedVisibility(
                 visible = lobbyEntered,
                 enter = fadeIn(tween(280)) + slideInVertically(tween(300)) { it / 2 },
@@ -340,77 +380,12 @@ fun LobbyScreen(
                     .navigationBarsPadding()
                     .padding(start = 12.dp, bottom = 10.dp)
             ) {
-                Column(
+                LobbyInventoryDock(
+                    loadout = loadout,
                     modifier = Modifier.widthIn(max = invDockMaxWidth),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    // Grenades Bar (directly above weapon slots, up to 6 max)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "GRENADES ${loadout.nades.size}/${GameCatalog.MAX_NADES}",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Black,
-                            color = AreneColors.CyanAccent
-                        )
-                        if (nadeCounts.isEmpty()) {
-                            LobbyNadeChip(
-                                label = "Vide",
-                                accent = Color.White.copy(alpha = 0.45f),
-                                tag = "lobby_inv_nade_empty"
-                            ) { inspectNadeId = 1 }
-                        } else {
-                            nadeCounts.forEach { (nadeId, count) ->
-                                val nd = GameCatalog.GRENADES.getOrElse(nadeId) { GameCatalog.GRENADES[1] }
-                                LobbyNadeChip(
-                                    label = "×$count ${nd.name}",
-                                    accent = Color(nd.colorHex),
-                                    tag = "lobby_inv_nade_$nadeId"
-                                ) { inspectNadeId = nadeId }
-                            }
-                        }
-                        if (loadout.nades.size < GameCatalog.MAX_NADES) {
-                            LobbyNadeChip(
-                                label = "+ Gérer",
-                                accent = AreneColors.GoldYellow,
-                                tag = "lobby_inv_nade_add"
-                            ) { inspectNadeId = loadout.nades.firstOrNull() ?: 1 }
-                        }
-                    }
-
-                    // 5 Weapon Inventory Slots (identical structure to in-game HUD: Melee, Primary, + 3 Loot slots)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        (0..4).forEach { slotIdx ->
-                            val st = when (slotIdx) {
-                                0 -> meleeStat
-                                1 -> primaryStat
-                                else -> null
-                            }
-                            val subLabel = when {
-                                slotIdx == 0 && st != null -> "CàC"
-                                slotIdx == 1 && st != null -> if (loadout.dualPistol && st.cat == "Pistolet") "Double" else st.cat
-                                slotIdx <= 1 -> "Vide"
-                                else -> "Terrain"
-                            }
-                            LobbyWeaponSlotTile(
-                                slotIdx = slotIdx,
-                                title = st?.name?.take(9) ?: "Vide",
-                                sub = subLabel,
-                                accent = if (st != null) Color(st.rarityColorHex) else Color.White.copy(alpha = 0.30f),
-                                empty = st == null,
-                                tag = "lobby_slot_$slotIdx"
-                            ) {
-                                inspectSlotIdx = slotIdx
-                            }
-                        }
-                    }
-                }
+                    onInspectSlot = { inspectSlotIdx = it },
+                    onInspectNade = { inspectNadeId = it }
+                )
             }
 
             // Compact Dynamic Right Stack: Map Dropdown + Mode Card above Play button
@@ -754,6 +729,87 @@ fun LobbyScreen(
 }
 
 @Composable
+fun LobbyInventoryDock(
+    loadout: LoadoutConfig,
+    modifier: Modifier = Modifier,
+    onInspectSlot: (Int) -> Unit,
+    onInspectNade: (Int) -> Unit
+) {
+    val meleeStat = GameCatalog.WEAPON_STATS.getOrNull(loadout.meleeWeapon)
+    val primaryStat = GameCatalog.WEAPON_STATS.getOrNull(loadout.startWeapon)
+    val nadeCounts = loadout.nades.groupingBy { it }.eachCount()
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "GRENADES ${loadout.nades.size}/${GameCatalog.MAX_NADES}",
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Black,
+                color = AreneColors.CyanAccent
+            )
+            if (nadeCounts.isEmpty()) {
+                LobbyNadeChip(
+                    label = "Vide",
+                    accent = Color.White.copy(alpha = 0.45f),
+                    tag = "lobby_inv_nade_empty"
+                ) { onInspectNade(1) }
+            } else {
+                nadeCounts.forEach { (nadeId, count) ->
+                    val nd = GameCatalog.GRENADES.getOrElse(nadeId) { GameCatalog.GRENADES[1] }
+                    LobbyNadeChip(
+                        label = "×$count ${nd.name}",
+                        accent = Color(nd.colorHex),
+                        tag = "lobby_inv_nade_$nadeId"
+                    ) { onInspectNade(nadeId) }
+                }
+            }
+            if (loadout.nades.size < GameCatalog.MAX_NADES) {
+                LobbyNadeChip(
+                    label = "+ Gérer",
+                    accent = AreneColors.GoldYellow,
+                    tag = "lobby_inv_nade_add"
+                ) { onInspectNade(loadout.nades.firstOrNull() ?: 1) }
+            }
+        }
+
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            (0..4).forEach { slotIdx ->
+                val st = when (slotIdx) {
+                    0 -> meleeStat
+                    1 -> primaryStat
+                    else -> null
+                }
+                val subLabel = when {
+                    slotIdx == 0 && st != null -> "CàC"
+                    slotIdx == 1 && st != null -> if (loadout.dualPistol && st.cat == "Pistolet") "Double" else st.cat
+                    slotIdx <= 1 -> "Vide"
+                    else -> "Terrain"
+                }
+                LobbyWeaponSlotTile(
+                    slotIdx = slotIdx,
+                    title = st?.name?.take(9) ?: "Vide",
+                    sub = subLabel,
+                    accent = if (st != null) Color(st.rarityColorHex) else Color.White.copy(alpha = 0.30f),
+                    empty = st == null,
+                    tag = "lobby_slot_$slotIdx"
+                ) {
+                    onInspectSlot(slotIdx)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LobbyNadeChip(
     label: String,
     accent: Color,
@@ -831,7 +887,7 @@ private fun LobbyWeaponSlotTile(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LobbySlotWeaponDialog(
+fun LobbySlotWeaponDialog(
     slotIdx: Int,
     profileLevel: Int,
     loadout: LoadoutConfig,
@@ -1064,7 +1120,7 @@ private fun LobbySlotWeaponDialog(
 }
 
 @Composable
-private fun LobbyNadeManageDialog(
+fun LobbyNadeManageDialog(
     initialNadeId: Int,
     profileLevel: Int,
     loadout: LoadoutConfig,

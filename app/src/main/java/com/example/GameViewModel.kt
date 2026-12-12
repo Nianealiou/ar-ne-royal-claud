@@ -194,7 +194,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     fun navigateTo(screen: AppScreen) {
         audio.play("click", 0.5f)
-        if (screen == AppScreen.LOBBY || screen == AppScreen.CUSTOMIZER || screen == AppScreen.SETTINGS) {
+        if (screen == AppScreen.LOBBY || screen == AppScreen.CUSTOMIZER || screen == AppScreen.SETTINGS || screen == AppScreen.LAN) {
             if (!simulation.isRunning) {
                 simulation.isLobbyPreview = true
             }
