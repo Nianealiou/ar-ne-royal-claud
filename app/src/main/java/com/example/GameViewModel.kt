@@ -17,6 +17,7 @@ import com.example.game.AudioEngine
 import com.example.game.GameSimulation
 import com.example.game.PrefStorage
 import com.example.lan.LanManager
+import com.example.lan.LanStartPayload
 import com.example.lan.LanUiState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -63,9 +64,11 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     val lanState: StateFlow<LanUiState> = lanManager.state
 
     private var simLoopJob: Job? = null
+    private val clientId: String
 
     init {
         val loaded = storage.load()
+        clientId = loaded.clientId
         val safeInitLoadout = GameCatalog.sanitizeLoadoutForLevel(loaded.loadout, loaded.profile.level)
         audio.masterVolume = loaded.settings.volume
         audio.soundEnabled = loaded.settings.soundOn
@@ -85,10 +88,15 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
 
+        lanManager.bindLocalIdentity(clientId, loaded.profile, safeInitLoadout)
         renderer.snapshotProvider = { simulation.buildRenderSnapshot() }
+        simulation.onLanSendPacket = { msg, reliable ->
+            lanManager.sendPacket(msg, reliable)
+        }
 
         simulation.onMatchEnded = { res ->
             viewModelScope.launch {
+                lanManager.inMatch = false
                 val pf = simulation.profile
                 val safeLoadout = GameCatalog.sanitizeLoadoutForLevel(_uiState.value.loadout, pf.level)
                 simulation.loadout = safeLoadout
@@ -105,22 +113,22 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        lanManager.onMatchStartedByHost = { seed, bots, coop, roster ->
+        lanManager.onMatchStartedByHost = { payload ->
             viewModelScope.launch {
-                val baseCfg = _uiState.value.matchCfg.copy(
-                    teamMode = if (coop) 1 else 0,
-                    totalPlayers = roster.size + bots
-                )
-                simulation.isLanMatch = true
-                simulation.isLanHost = (lanManager.state.value.role == "host")
-                simulation.lanBotFill = bots
-                simulation.lanRosterNames = roster.map { it.name }
-                launchMatchWithCfg(baseCfg)
+                launchLanMatchWithPayload(payload)
             }
         }
 
-        lanManager.onNetworkPacket = { msg ->
-            handleLanPacket(msg)
+        lanManager.onNetworkPacket = { senderSlot, msg ->
+            simulation.handleLanNetworkPacket(senderSlot, msg)
+        }
+
+        lanManager.onConnectionLostInMatch = {
+            viewModelScope.launch {
+                if (!simulation.isEnding) {
+                    simulation.toast("Connexion perdue avec l'hôte", 3.0f)
+                }
+            }
         }
 
         runSplashPreload()
@@ -186,7 +194,9 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (screen == AppScreen.LAN) {
-            lanManager.setMenu()
+            val st = _uiState.value
+            lanManager.bindLocalIdentity(clientId, st.profile, st.loadout)
+            lanManager.setMenu(clientId)
         }
         _uiState.update { it.copy(screen = screen) }
     }
@@ -199,8 +209,12 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 true
             }
             AppScreen.LAN -> {
-                lanManager.stopAll()
-                navigateTo(AppScreen.MODES)
+                if (lanState.value.role != "menu") {
+                    lanManager.setMenu(clientId)
+                } else {
+                    lanManager.stopAll(sendLeave = true)
+                    navigateTo(AppScreen.MODES)
+                }
                 true
             }
             AppScreen.IN_GAME -> {
@@ -219,6 +233,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         val cleaned = newName.trim().take(16).ifBlank { "Joueur" }
         _uiState.update { it.copy(profile = it.profile.copy(name = cleaned)) }
         simulation.profile = _uiState.value.profile
+        lanManager.updateLocalMemberCustomization(_uiState.value.profile, _uiState.value.loadout)
         persist()
     }
 
@@ -238,6 +253,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         simulation.loadout = next
         simulation.thirdPersonCam = next.thirdPerson
         _uiState.update { it.copy(loadout = next) }
+        lanManager.updateLocalMemberCustomization(_uiState.value.profile, next)
         persist()
     }
 
@@ -297,6 +313,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             _uiState.update { it.copy(showTutorialDialog = true) }
             return
         }
+        lanManager.stopAll(sendLeave = true)
         simulation.isLanMatch = false
         launchMatchWithCfg(st.matchCfg)
     }
@@ -306,6 +323,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             updateSettings { it.copy(hideTutorial = true) }
         }
         _uiState.update { it.copy(showTutorialDialog = false) }
+        lanManager.stopAll(sendLeave = true)
         simulation.isLanMatch = false
         launchMatchWithCfg(_uiState.value.matchCfg)
     }
@@ -559,6 +577,90 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun launchLanMatchWithPayload(payload: LanStartPayload) {
+        val st = _uiState.value
+        val me = payload.humans.firstOrNull { it.clientId == payload.localClientId }
+        val effectiveLoadout = if (me != null) {
+            GameCatalog.sanitizeLoadoutForLevel(
+                st.loadout.copy(
+                    color = me.color,
+                    startWeapon = me.startWeapon,
+                    meleeWeapon = me.meleeWeapon,
+                    charIndex = me.charIndex,
+                    look = me.look,
+                    dualPistol = me.dualPistol,
+                    nades = me.nades
+                ),
+                st.profile.level
+            )
+        } else {
+            GameCatalog.sanitizeLoadoutForLevel(st.loadout, st.profile.level)
+        }
+        _uiState.update {
+            it.copy(
+                loadout = effectiveLoadout,
+                matchCfg = payload.matchCfg,
+                loadingOverlayVisible = true,
+                loadingProgress = 0.05f,
+                loadingText = "Synchronisation de la partie LAN…"
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            simulation.startLanMatch(payload, st.settings, st.profile) { prog, msg ->
+                _uiState.update { it.copy(loadingProgress = prog, loadingText = msg) }
+            }
+            val hud = simulation.buildHudState()
+            _uiState.update {
+                it.copy(
+                    screen = AppScreen.IN_GAME,
+                    loadingOverlayVisible = false,
+                    isPaused = false,
+                    hud = hud
+                )
+            }
+        }
+    }
+
+    fun startLanHost() {
+        val st = _uiState.value
+        lanManager.startHosting(clientId, st.profile, st.loadout, st.matchCfg)
+    }
+
+    fun startLanClientBrowse() {
+        val st = _uiState.value
+        lanManager.startClientBrowse(clientId, st.profile, st.loadout)
+    }
+
+    fun connectLanCode(code: String) {
+        val st = _uiState.value
+        lanManager.bindLocalIdentity(clientId, st.profile, st.loadout)
+        lanManager.connectWithCodeOrIp(code)
+    }
+
+    fun refreshLan() {
+        lanManager.refreshDiscoveryAndReconnect()
+    }
+
+    fun updateLanHostConfig(transform: (MatchConfig) -> MatchConfig) {
+        lanManager.updateHostConfig(transform)
+    }
+
+    fun setLanSoloNoBots(noBots: Boolean) {
+        lanManager.setSoloNoBots(noBots)
+    }
+
+    fun toggleLanReady() {
+        lanManager.toggleLocalReady()
+    }
+
+    fun setLanMemberTeam(targetClientId: String, team: Int) {
+        lanManager.setMemberTeam(targetClientId, team)
+    }
+
+    fun launchLanMatch() {
+        lanManager.launchHostedMatch()
+    }
+
     fun togglePause() {
         if (!simulation.isRunning) return
         val nextPause = !simulation.isPaused
@@ -577,10 +679,12 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         simulation.isRunning = false
         simulation.isPaused = false
         simulation.isLobbyPreview = true
+        simulation.isLanMatch = false
+        simulation.isLanHost = false
         audio.setJetLoop(false)
         audio.setPlaneLoop(false)
         audio.stopAmbient()
-        lanManager.stopAll()
+        lanManager.stopAll(sendLeave = true)
         _uiState.update {
             it.copy(
                 screen = AppScreen.LOBBY,
@@ -599,13 +703,6 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         updateSettings { it.copy(soundOn = !it.soundOn) }
     }
 
-    private fun handleLanPacket(msg: JSONObject) {
-        // Basic LAN telemetry packet handler (damage/loot/chat relay hooks)
-        if (msg.optString("t") == "shot") {
-            audio.play("ar_shot", 0.4f)
-        }
-    }
-
     private fun persist() {
         val st = _uiState.value
         storage.save(st.profile, st.settings, st.loadout, st.matchCfg)
@@ -614,7 +711,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         simLoopJob?.cancel()
-        lanManager.stopAll()
+        lanManager.stopAll(sendLeave = true)
         audio.release()
     }
 }

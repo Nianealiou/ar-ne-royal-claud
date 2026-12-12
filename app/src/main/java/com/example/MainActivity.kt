@@ -114,14 +114,22 @@ class MainActivity : ComponentActivity() {
                         )
                         AppScreen.LAN -> LanScreen(
                             lanState = lan,
-                            playerName = ui.profile.name,
-                            playerColor = ui.loadout.color,
-                            onHostStart = { viewModel.lanManager.startHosting(ui.profile.name, ui.loadout.color) },
-                            onClientBrowse = { viewModel.lanManager.startClientBrowse() },
-                            onConnectCode = { code -> viewModel.lanManager.connectWithCodeOrIp(code, ui.profile.name, ui.loadout.color) },
-                            onUpdateBots = viewModel.lanManager::updateBotFill,
-                            onUpdateCoop = viewModel.lanManager::updateCoop,
-                            onLaunchMatch = viewModel.lanManager::launchHostedMatch,
+                            profile = ui.profile,
+                            loadout = ui.loadout,
+                            selectedWeaponCat = ui.selectedWeaponCat,
+                            onSelectWeaponCat = viewModel::setWeaponCategory,
+                            onUpdateLoadout = viewModel::updateLoadout,
+                            onRandomizeLook = viewModel::randomizeLook,
+                            onResetLook = viewModel::resetLook,
+                            onHostStart = viewModel::startLanHost,
+                            onClientBrowse = viewModel::startLanClientBrowse,
+                            onConnectCode = viewModel::connectLanCode,
+                            onRefreshReconnect = viewModel::refreshLan,
+                            onUpdateHostCfg = viewModel::updateLanHostConfig,
+                            onSetSoloNoBots = viewModel::setLanSoloNoBots,
+                            onToggleReady = viewModel::toggleLanReady,
+                            onSelectMemberTeam = viewModel::setLanMemberTeam,
+                            onLaunchMatch = viewModel::launchLanMatch,
                             onBack = { viewModel.handleBackPressed() }
                         )
                         AppScreen.IN_GAME -> HudOverlay(

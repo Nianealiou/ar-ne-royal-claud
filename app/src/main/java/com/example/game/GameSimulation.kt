@@ -4,7 +4,10 @@ import android.content.res.AssetManager
 import com.example.data.*
 import com.example.engine3d.GlbLoader
 import com.example.engine3d.GlesRenderer
+import com.example.lan.LanStartPayload
 import com.example.math.*
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.*
 
@@ -140,12 +143,12 @@ class GameSimulation(
     var thirdPersonCam = false
 
     // LAN packet callbacks wired when LAN mode is active
-    var onLanBroadcastEvent: ((type: String, payload: org.json.JSONObject) -> Unit)? = null
+    var onLanSendPacket: ((msg: JSONObject, reliable: Boolean) -> Unit)? = null
     var onMatchEnded: ((EndMatchResult) -> Unit)? = null
-    var isLanMatch = false
-    var isLanHost = false
-    var lanBotFill = 0
-    var lanRosterNames: List<String> = emptyList()
+    @Volatile var isLanMatch = false
+    @Volatile var isLanHost = false
+    private var lanPayload: LanStartPayload? = null
+    private var lanSyncAccum = 0f
 
     fun getLocalPlayer(): Fighter? = fighters.firstOrNull { it.isPlayer }
 
@@ -159,6 +162,45 @@ class GameSimulation(
         ld: LoadoutConfig,
         st: SettingsState,
         pf: ProfileState,
+        onProgress: (Float, String) -> Unit
+    ) {
+        isLanMatch = false
+        isLanHost = false
+        lanPayload = null
+        startMatchInternal(cfg, ld, st, pf, null, onProgress)
+    }
+
+    fun startLanMatch(
+        payload: LanStartPayload,
+        st: SettingsState,
+        pf: ProfileState,
+        onProgress: (Float, String) -> Unit
+    ) {
+        isLanMatch = true
+        isLanHost = payload.isHost
+        lanPayload = payload
+        lanSyncAccum = 0f
+        val me = payload.humans.firstOrNull { it.clientId == payload.localClientId }
+        val effectiveLd = if (me != null) {
+            loadout.copy(
+                color = me.color,
+                startWeapon = me.startWeapon,
+                meleeWeapon = me.meleeWeapon,
+                charIndex = me.charIndex,
+                look = me.look,
+                dualPistol = me.dualPistol,
+                nades = me.nades
+            )
+        } else loadout
+        startMatchInternal(payload.matchCfg, effectiveLd, st, pf, payload, onProgress)
+    }
+
+    private fun startMatchInternal(
+        cfg: MatchConfig,
+        ld: LoadoutConfig,
+        st: SettingsState,
+        pf: ProfileState,
+        lan: LanStartPayload?,
         onProgress: (Float, String) -> Unit
     ) {
         matchCfg = cfg
@@ -185,6 +227,7 @@ class GameSimulation(
         val mapModel = glbLoader.load("maps/${mapDef.key}.glb")
         val geo = glbLoader.extractMapGeometry(mapModel)
         val col = WorldCollider.loadFromAssets(assets, mapDef.key, geo.solidTriangles, geo.waterTriangles)
+        val rng = lan?.let { java.util.Random(it.seed) }
 
         synchronized(snapLock) {
             tpsEyeInit = false
@@ -201,20 +244,24 @@ class GameSimulation(
 
             onProgress(0.45f, "Préparation du terrain…")
             setupStormZone(col)
-            spawnChests(col, mapDef.undergroundOnly)
+            spawnChests(col, mapDef.undergroundOnly, rng)
             setupBasesAndFlags(col, mapDef.undergroundOnly)
 
             onProgress(0.70f, "Déploiement des combattants…")
-            spawnFighters(col)
+            if (lan != null) {
+                spawnLanFighters(lan)
+            } else {
+                spawnFighters(col)
+            }
 
-            val usePlane = cfg.effectiveCargo && !isLanMatch
+            val usePlane = cfg.effectiveCargo
             if (usePlane) {
-                setupCargoPlane(col)
+                setupCargoPlane(col, rng)
                 audio.setPlaneLoop(true)
             } else {
                 plane.active = false
                 audio.setPlaneLoop(false)
-                fighters.forEach { respawnAtArena(it, col, mapDef.undergroundOnly) }
+                fighters.forEach { respawnAtArena(it, col, mapDef.undergroundOnly, rng) }
             }
         }
 
@@ -247,10 +294,10 @@ class GameSimulation(
         )
     }
 
-    private fun setupCargoPlane(col: WorldCollider) {
+    private fun setupCargoPlane(col: WorldCollider, rng: java.util.Random? = null) {
         plane.active = true
         val c = col.center()
-        val ang = (Math.random() * 2.0 * PI).toFloat()
+        val ang = ((rng?.nextFloat() ?: Math.random().toFloat()) * 2.0 * PI).toFloat()
         val span = max(col.maxBound[0] - col.minBound[0], col.maxBound[2] - col.minBound[2]) * 0.72f
         val dx = sin(ang); val dz = cos(ang)
         plane.dir.set(dx, 0f, dz).normalize()
@@ -261,15 +308,17 @@ class GameSimulation(
         plane.t = 0f
         plane.dur = 22f
         var botSlot = 0
-        fighters.forEach { f ->
+        var humanSlot = 0
+        fighters.sortedBy { it.id }.forEach { f ->
             f.mode = "plane"
             f.ground = false
             f.vel.set(0f, 0f, 0f)
             f.yaw = plane.yaw // forwardDir(plane.yaw) = -plane.dir = toward open rear door
-            if (f.isPlayer) {
-                f.planeLocalX = 0f
-                f.planeLocalZ = 2.6f
+            if (f.isPlayer || f.isRemoteHuman) {
+                f.planeLocalX = if (humanSlot == 0) 0f else if (humanSlot % 2 == 1) -0.65f else 0.65f
+                f.planeLocalZ = (2.6f - (humanSlot / 2) * 1.1f).coerceIn(-3.5f, 3.6f)
                 f.pitch = -0.14f
+                humanSlot++
             } else {
                 f.planeLocalX = if (botSlot % 2 == 0) -0.95f else 0.95f
                 f.planeLocalZ = (-3.6f + (botSlot / 2) * 1.45f).coerceIn(-4.5f, 5.4f)
@@ -281,12 +330,13 @@ class GameSimulation(
         }
     }
 
-    private fun spawnChests(col: WorldCollider, undergroundOnly: Boolean) {
+    private fun spawnChests(col: WorldCollider, undergroundOnly: Boolean, rng: java.util.Random? = null) {
         val count = 18
         for (i in 0 until count) {
-            val p = if (undergroundOnly) col.randomWalkUnderground() else col.randomWalkSurface()
+            val p = if (undergroundOnly) col.randomWalkUnderground(rng) else col.randomWalkSurface(rng)
             val gy = col.groundY(p.x, p.z, p.y + 1.8f, 5f) ?: p.y
-            chests.add(ChestObj(i, Vec3(p.x, gy, p.z), (Math.random() * 6.28).toFloat()))
+            val yaw = (rng?.nextFloat() ?: Math.random().toFloat()) * 6.28f
+            chests.add(ChestObj(i, Vec3(p.x, gy, p.z), yaw))
         }
     }
 
@@ -373,7 +423,7 @@ class GameSimulation(
                 repeat(cnt) { botTeams.add(t) }
             }
         } else {
-            val count = if (isLanMatch) lanBotFill else max(1, matchCfg.totalPlayers - 1)
+            val count = max(1, matchCfg.totalPlayers - 1)
             for (k in 0 until count) botTeams.add(k + 1)
         }
 
@@ -407,20 +457,83 @@ class GameSimulation(
         }
     }
 
+    private fun spawnLanFighters(payload: LanStartPayload) {
+        val cfg = payload.matchCfg
+        val isTeam = cfg.teamMode == 1
+        val nT = if (isTeam) cfg.numTeams.coerceIn(2, 3) else 1
+
+        for (m in payload.humans) {
+            val isMe = (m.clientId == payload.localClientId)
+            val assignedTeam = if (isTeam) m.team.coerceIn(0, nT - 1) else (1 + m.slot)
+            val f = Fighter(
+                id = m.fighterId,
+                name = m.name,
+                team = assignedTeam,
+                isPlayer = isMe,
+                color = m.color,
+                charIndex = m.charIndex,
+                look = m.look
+            )
+            f.isRemoteHuman = !isMe
+            f.remoteSlotId = m.slot
+            f.inv[0] = if (m.meleeWeapon >= 0) WeaponSlot(m.meleeWeapon, 0, 0) else null
+            val startW = if (cfg.customStartWeapons) m.startWeapon else 2
+            if (startW >= 0) equipWeaponToSlot(f, startW, 1)
+            f.curSlot = when {
+                f.inv[1] != null -> 1
+                f.inv[0] != null -> 0
+                else -> 1
+            }
+            f.dualId = if (
+                m.dualPistol &&
+                startW >= 0 &&
+                GameCatalog.WEAPON_STATS.getOrNull(startW)?.cat == "Pistolet"
+            ) startW else 0
+            f.nades.clear()
+            f.nades.addAll(m.nades)
+            fighters.add(f)
+        }
+
+        for (b in payload.bots) {
+            val assignedTeam = if (isTeam) b.team.coerceIn(0, nT - 1) else b.team
+            val bot = Fighter(
+                id = b.id,
+                name = b.name,
+                team = assignedTeam,
+                isPlayer = false,
+                color = b.color,
+                charIndex = b.charIndex,
+                look = b.look
+            )
+            bot.inv[0] = WeaponSlot(b.meleeId, 0, 0)
+            equipWeaponToSlot(bot, b.weaponId, 1)
+            bot.curSlot = 1
+            if (payload.isHost) {
+                bot.ai = BotAiController.createBotState(cfg.botDifficulty)
+            }
+            fighters.add(bot)
+        }
+    }
+
     private fun equipWeaponToSlot(f: Fighter, wId: Int, slotIdx: Int) {
         if (wId < 0) return
         val st = GameCatalog.WEAPON_STATS.getOrNull(wId) ?: return
         f.inv[slotIdx] = WeaponSlot(wId, st.mag, st.mag * (st.mags - 1).coerceAtLeast(1))
     }
 
-    private fun respawnAtArena(f: Fighter, col: WorldCollider, undergroundOnly: Boolean = GameCatalog.MAPS[matchCfg.mapIndex.coerceIn(0, GameCatalog.MAPS.lastIndex)].undergroundOnly) {
+    private fun respawnAtArena(
+        f: Fighter,
+        col: WorldCollider,
+        undergroundOnly: Boolean = GameCatalog.MAPS[matchCfg.mapIndex.coerceIn(0, GameCatalog.MAPS.lastIndex)].undergroundOnly,
+        rng: java.util.Random? = null
+    ) {
         val base = if (matchCfg.teamMode == 1) bases.firstOrNull { it.team == f.team } else null
         val p = if (base != null) {
-            val rx = base.pos.x + randRange(-3f, 3f)
-            val rz = base.pos.z + randRange(-3f, 3f)
+            val rx = base.pos.x + (((rng?.nextFloat() ?: Math.random().toFloat()) * 6f) - 3f)
+            val rz = base.pos.z + (((rng?.nextFloat() ?: Math.random().toFloat()) * 6f) - 3f)
             val gy = col.groundY(rx, rz, base.pos.y + 2.2f, 16f) ?: base.pos.y
             Vec3(rx, gy, rz)
-        } else if (undergroundOnly) col.randomWalkUnderground() else col.randomWalkSurface()
+        } else if (undergroundOnly) col.randomWalkUnderground(rng) else col.randomWalkSurface(rng)
         f.pos.copy(p)
         f.vel.set(0f, 0f, 0f)
         f.hp = 100f
@@ -496,8 +609,8 @@ class GameSimulation(
             if (toastTimer <= 0f) toastMsg = null
         }
 
-        // Update cargo plane
-        if (plane.active) {
+        // Update cargo plane (authoritative on Host or offline)
+        if (plane.active && (!isLanMatch || isLanHost)) {
             plane.t += dt
             val frac = (plane.t / plane.dur).coerceIn(0f, 1f)
             plane.pos.set(
@@ -505,10 +618,13 @@ class GameSimulation(
                 plane.startPos.y,
                 lerpF(plane.startPos.z, plane.endPos.z, frac)
             )
-            val lp = getLocalPlayer()
-            if (plane.t > plane.dur * 0.86f && lp != null && lp.mode == "plane") {
-                jumpFromPlane(lp)
-                toast("Saut forcé !", 2f)
+            if (plane.t > plane.dur * 0.86f) {
+                fighters.forEach { pf ->
+                    if (pf.mode == "plane" && (pf.isPlayer || pf.isRemoteHuman)) {
+                        jumpFromPlane(pf)
+                        if (pf.isPlayer) toast("Saut forcé !", 2f)
+                    }
+                }
             }
             if (plane.t >= plane.dur) {
                 plane.active = false
@@ -516,8 +632,10 @@ class GameSimulation(
             }
         }
 
-        // Update Storm Zone
-        updateStormZone(dt)
+        // Update Storm Zone (authoritative on Host or offline)
+        if (!isLanMatch || isLanHost) {
+            updateStormZone(dt)
+        }
 
         // Update Fighters
         for (f in fighters) {
@@ -549,12 +667,27 @@ class GameSimulation(
                             if (input.respawnEdge) {
                                 input.respawnEdge = false
                                 f.respawnReady = false
-                                respawnAtArena(f, col)
+                                if (isLanMatch && !isLanHost) {
+                                    onLanSendPacket?.invoke(JSONObject().apply {
+                                        put("t", "c_action")
+                                        put("act", "respawn")
+                                        put("slot", f.remoteSlotId)
+                                    }, true)
+                                } else {
+                                    respawnAtArena(f, col)
+                                    if (isLanMatch && isLanHost) {
+                                        onLanSendPacket?.invoke(JSONObject().apply {
+                                            put("t", "ev_respawn")
+                                            put("fid", f.id)
+                                            put("x", f.pos.x); put("y", f.pos.y); put("z", f.pos.z)
+                                        }, true)
+                                    }
+                                }
                             }
                         } else {
                             input.respawnEdge = false
                         }
-                    } else if (f.respT <= 0f) {
+                    } else if (f.ai != null && f.respT <= 0f) {
                         respawnAtArena(f, col)
                     }
                 }
@@ -563,8 +696,10 @@ class GameSimulation(
 
             if (f.isPlayer) {
                 updateLocalPlayer(f, dt, col)
-            } else if (f.remoteSlotId < 0) {
+            } else if (f.ai != null && (!isLanMatch || isLanHost)) {
                 BotAiController.updateBot(f, dt, this)
+            } else if (f.hasNetTarget) {
+                interpolateNetworkFighter(f, dt)
             }
 
             // Passive jetfuel / stamina regen (jetpack stays locked after depletion until grounded)
@@ -576,8 +711,18 @@ class GameSimulation(
         }
 
         updateProjectilesAndNades(dt, col)
-        updateFlags(dt, col)
+        if (!isLanMatch || isLanHost) {
+            updateFlags(dt, col)
+        }
         updateParticlesAndTracers(dt)
+
+        if (isLanMatch) {
+            lanSyncAccum += dt
+            if (lanSyncAccum >= 0.05f) {
+                lanSyncAccum = 0f
+                if (isLanHost) broadcastLanWorldState() else sendLanClientState()
+            }
+        }
 
         getLocalPlayer()?.let { lp ->
             updateCamera(lp, dt, col)
@@ -652,7 +797,25 @@ class GameSimulation(
                 val dx = p.pos.x + fwdDrop.x * 1.1f
                 val dz = p.pos.z + fwdDrop.z * 1.1f
                 val gy = col.groundY(dx, dz, p.pos.y + 1.5f, 5f) ?: p.pos.y
-                loot.add(LootObj(nextEntityId++, "w", sl.w, Vec3(dx, gy + 0.45f, dz)))
+                if (isLanMatch && !isLanHost) {
+                    onLanSendPacket?.invoke(JSONObject().apply {
+                        put("t", "c_action")
+                        put("act", "drop_w")
+                        put("slot", p.remoteSlotId)
+                        put("wId", sl.w)
+                        put("x", dx); put("y", gy + 0.45f); put("z", dz)
+                    }, true)
+                } else {
+                    val newLoot = LootObj(nextEntityId++, "w", sl.w, Vec3(dx, gy + 0.45f, dz))
+                    loot.add(newLoot)
+                    if (isLanMatch && isLanHost) {
+                        onLanSendPacket?.invoke(JSONObject().apply {
+                            put("t", "ev_loot_add")
+                            put("lid", newLoot.id); put("kind", newLoot.kind); put("wId", newLoot.weaponId)
+                            put("x", newLoot.pos.x); put("y", newLoot.pos.y); put("z", newLoot.pos.z)
+                        }, true)
+                    }
+                }
                 p.inv[ds] = null
                 if (ds == p.curSlot) {
                     p.dualId = 0
@@ -729,8 +892,22 @@ class GameSimulation(
         }
         if (input.interactEdge) {
             input.interactEdge = false
-            chests.firstOrNull { !it.open && it.pos.dist(p.pos) < 3.0f }?.let { openChest(it, p) }
-            loot.firstOrNull { it.pos.dist(p.pos) < 2.6f }?.let { pickupLoot(p, it) }
+            val nearChest = chests.firstOrNull { !it.open && it.pos.dist(p.pos) < 3.0f }
+            val nearLoot = loot.firstOrNull { it.pos.dist(p.pos) < 2.6f }
+            if (isLanMatch && !isLanHost) {
+                if (nearChest != null) {
+                    onLanSendPacket?.invoke(JSONObject().apply {
+                        put("t", "c_action"); put("act", "chest"); put("slot", p.remoteSlotId); put("cid", nearChest.id)
+                    }, true)
+                } else if (nearLoot != null) {
+                    onLanSendPacket?.invoke(JSONObject().apply {
+                        put("t", "c_action"); put("act", "pickup"); put("slot", p.remoteSlotId); put("lid", nearLoot.id)
+                    }, true)
+                }
+            } else {
+                nearChest?.let { openChest(it, p) }
+                nearLoot?.let { pickupLoot(p, it) }
+            }
         }
 
         // Grenade trajectory & throw
@@ -1051,18 +1228,37 @@ class GameSimulation(
         sl.res -= take
     }
 
-    fun fireWeapon(f: Fighter, overrideDir: Vec3? = null): Boolean {
+    fun fireWeapon(f: Fighter, overrideDir: Vec3? = null, overrideOrigin: Vec3? = null, overrideMuzzle: Vec3? = null): Boolean {
         val col = world ?: return false
         val sl = f.activeWeaponSlot() ?: return false
         val st = GameCatalog.WEAPON_STATS.getOrNull(sl.w) ?: return false
         if (!f.alive || f.mode != "normal" || f.reloadT >= 0f || f.fireCd > 0f) return false
 
+        val isClientGuest = isLanMatch && !isLanHost && f.isPlayer
+        val isServerAuthoritative = !isLanMatch || isLanHost
+
         if (st.isMelee) {
             f.fireCd = st.rate
             f.meleeSwingT = 1f
             audio.play("knife", 0.75f, pos = if (f.isPlayer) null else f.pos, maxDist = 18f)
-            val eye = f.eyePos()
-            val dir = forwardDir(f.yaw, f.pitch)
+            val eye = overrideOrigin ?: f.eyePos()
+            val dir = overrideDir ?: forwardDir(f.yaw, f.pitch)
+            if (isClientGuest) {
+                onLanSendPacket?.invoke(JSONObject().apply {
+                    put("t", "c_action"); put("act", "fire"); put("slot", f.remoteSlotId)
+                    put("wId", st.id); put("ox", eye.x); put("oy", eye.y); put("oz", eye.z)
+                    put("dx", dir.x); put("dy", dir.y); put("dz", dir.z)
+                }, true)
+                return true
+            }
+            if (isLanMatch && isLanHost) {
+                onLanSendPacket?.invoke(JSONObject().apply {
+                    put("t", "ev_fire"); put("fid", f.id); put("wId", st.id)
+                    put("mx", eye.x); put("my", eye.y); put("mz", eye.z)
+                    put("hx", eye.x + dir.x); put("hy", eye.y + dir.y); put("hz", eye.z + dir.z)
+                    put("col", 0xFFFFFF); put("flm", false); put("rkt", false)
+                }, true)
+            }
             for (other in fighters) {
                 if (other.id == f.id || !other.alive || other.team == f.team) continue
                 if (other.pos.dist(f.pos) <= st.reach) {
@@ -1108,7 +1304,7 @@ class GameSimulation(
             audio.play(GameCatalog.weaponShotSfx(st), if (f.isPlayer) 0.85f else 0.75f, pos = if (f.isPlayer) null else f.pos, jitter = 0.08f)
         }
 
-        val origin = if (f.isPlayer && !thirdPersonCam) camPos.clone() else f.eyePos()
+        val origin = overrideOrigin ?: if (f.isPlayer && !thirdPersonCam) camPos.clone() else f.eyePos()
         val baseDir = overrideDir ?: forwardDir(f.yaw, f.pitch)
         val wm = GameCatalog.WEAPON_MODELS[sl.w]
         val isDual = f.dualId > 0 && sl.w == f.dualId && wm?.hold == "pistol"
@@ -1118,7 +1314,7 @@ class GameSimulation(
         val muzzleTmp = Vec3()
         val rightVec = Vec3(cos(f.yaw), 0f, -sin(f.yaw))
         val upVec = Vec3().cross(rightVec, baseDir).normalize()
-        val muzzleStart = if (f.isPlayer && !thirdPersonCam) {
+        val muzzleStart = overrideMuzzle ?: if (f.isPlayer && !thirdPersonCam) {
             val sideSign = if (useLeft) -1f else 1f
             val mz = (wm?.muzzle?.get(2) ?: -0.35f) * (wm?.scaleFactor ?: 1f)
             val my = (wm?.muzzle?.get(1) ?: 0.02f) * (wm?.scaleFactor ?: 1f)
@@ -1142,6 +1338,16 @@ class GameSimulation(
             origin.clone().addScaled(baseDir, 0.5f)
         }
 
+        if (isClientGuest) {
+            onLanSendPacket?.invoke(JSONObject().apply {
+                put("t", "c_action"); put("act", "fire"); put("slot", f.remoteSlotId)
+                put("wId", st.id)
+                put("ox", origin.x); put("oy", origin.y); put("oz", origin.z)
+                put("dx", baseDir.x); put("dy", baseDir.y); put("dz", baseDir.z)
+                put("mx", muzzleStart.x); put("my", muzzleStart.y); put("mz", muzzleStart.z)
+            }, true)
+        }
+
         if (st.isRocket || st.isFlare) {
             val rPos = if (f.isPlayer && !thirdPersonCam) origin.clone().addScaled(baseDir, 0.7f) else muzzleStart.clone()
             rockets.add(
@@ -1163,6 +1369,14 @@ class GameSimulation(
             } else {
                 spawnJetParticles(muzzleStart, baseDir.clone().scale(2.5f), intArrayOf(0xFFFF4D2E.toInt(), 0xFFFFD54F.toInt()), 5, gravity = -1.2f, life = 0.28f, size = 0.10f)
             }
+            if (isLanMatch && isLanHost) {
+                onLanSendPacket?.invoke(JSONObject().apply {
+                    put("t", "ev_fire"); put("fid", f.id); put("wId", st.id)
+                    put("mx", rPos.x); put("my", rPos.y); put("mz", rPos.z)
+                    put("hx", baseDir.x); put("hy", baseDir.y); put("hz", baseDir.z)
+                    put("col", 0xFFFF9800.toInt()); put("flm", false); put("rkt", true); put("flr", st.isFlare)
+                }, true)
+            }
             return true
         }
 
@@ -1182,6 +1396,7 @@ class GameSimulation(
             else -> 0xFFE680
         }
 
+        var firstEndPoint = muzzleStart.clone().addScaled(baseDir, 40f)
         for (pIdx in 0 until st.pellets) {
             val rayDir = Vec3(
                 baseDir.x + randRange(-spread, spread),
@@ -1232,21 +1447,30 @@ class GameSimulation(
                     hitMult = 1.0f
                 }
             }
+            if (pIdx == 0) firstEndPoint = hitPoint.clone()
 
             if (!st.isFlame) {
                 tracers.add(TracerObj(muzzleStart.clone(), hitPoint.clone(), tracerCol, 0.08f, 0.08f))
             }
 
-            if (hitFighter != null) {
+            if (hitFighter != null && isServerAuthoritative) {
                 var dmg = st.dmg * hitMult
                 dmg *= if (st.pellets > 1) clampF(1.25f - bestDist / 28f, 0.25f, 1f) else if (st.isSniper) 1f else clampF(1.15f - bestDist / 150f, 0.6f, 1f)
-                if (!f.isPlayer) dmg *= 0.36f * (f.ai?.dmgK ?: 1f)
+                if (!f.isPlayer && !f.isRemoteHuman) dmg *= 0.36f * (f.ai?.dmgK ?: 1f)
                 applyDamage(hitFighter, dmg, f, hitHead, if (st.isFlame) "explosion" else "bullet", origin)
                 spawnImpactParticles(hitPoint, if (st.isFlame) 0xFF8C1A else 0xFF3A20, 5)
             } else if (wallHit != null) {
                 spawnImpactParticles(hitPoint, if (st.isFlame) 0xFF8C1A else 0xFFD980, 3)
                 if (f.isPlayer && !st.isFlame) audio.play("hit_concrete", 0.35f, pos = hitPoint, maxDist = 45f)
             }
+        }
+        if (isLanMatch && isLanHost) {
+            onLanSendPacket?.invoke(JSONObject().apply {
+                put("t", "ev_fire"); put("fid", f.id); put("wId", st.id)
+                put("mx", muzzleStart.x); put("my", muzzleStart.y); put("mz", muzzleStart.z)
+                put("hx", firstEndPoint.x); put("hy", firstEndPoint.y); put("hz", firstEndPoint.z)
+                put("col", tracerCol); put("flm", st.isFlame); put("rkt", false)
+            }, true)
         }
         return true
     }
@@ -1270,6 +1494,7 @@ class GameSimulation(
     }
 
     fun applyDamage(victim: Fighter, dmg: Float, attacker: Fighter?, isHead: Boolean, cause: String, srcPos: Vec3?) {
+        if (isLanMatch && !isLanHost) return
         if (!victim.alive || victim.mode == "plane") return
         var rem = dmg
         if (victim.shield > 0f && cause != "zone") {
@@ -1301,6 +1526,21 @@ class GameSimulation(
                 damageDirAngle = wrapAngle(atan2(-dx, -dz) - victim.yaw)
                 damageDirTimer = 1.1f
             }
+        }
+
+        if (isLanMatch && isLanHost) {
+            onLanSendPacket?.invoke(JSONObject().apply {
+                put("t", "ev_dmg")
+                put("vid", victim.id)
+                put("aid", attacker?.id ?: -1)
+                put("hp", victim.hp)
+                put("sh", victim.shield)
+                put("head", isHead)
+                put("cause", cause)
+                if (srcPos != null) {
+                    put("sx", srcPos.x); put("sy", srcPos.y); put("sz", srcPos.z)
+                }
+            }, true)
         }
 
         if (victim.hp <= 0f) {
@@ -1409,11 +1649,24 @@ class GameSimulation(
             victim.respT = 0f
             victim.respawnReady = false
         }
-        checkMatchEnd(timeExpired = false)
+        if (isLanMatch && isLanHost) {
+            onLanSendPacket?.invoke(JSONObject().apply {
+                put("t", "ev_elim")
+                put("vid", victim.id)
+                put("kid", killer?.id ?: -1)
+                put("head", isHead)
+                put("cause", cause)
+                put("vx", victim.vel.x); put("vy", victim.vel.y); put("vz", victim.vel.z)
+            }, true)
+        }
+        if (!isLanMatch || isLanHost) {
+            checkMatchEnd(timeExpired = false)
+        }
     }
 
     private fun checkMatchEnd(timeExpired: Boolean) {
         if (isEnding) return
+        if (isLanMatch && !isLanHost) return
         val lp = getLocalPlayer() ?: return
         val aliveTeams = fighters.filter {
             it.alive || (matchCfg.isRespawn && (matchCfg.lives == 0 || it.deaths < matchCfg.lives))
@@ -1421,26 +1674,46 @@ class GameSimulation(
 
         var shouldEnd = false
         var win = false
+        var winTeam = -1
+        var winFighterId = -1
+
         if (timeExpired) {
             shouldEnd = true
-            win = if (matchCfg.teamMode == 1) {
-                val myScore = if (matchCfg.teamRule > 0) bases.getOrNull(lp.team)?.score ?: 0 else fighters.filter { it.team == lp.team }.sumOf { it.kills }
-                val bestOther = (0 until matchCfg.numTeams).filter { it != lp.team }.maxOfOrNull { t ->
-                    if (matchCfg.teamRule > 0) bases.getOrNull(t)?.score ?: 0 else fighters.filter { it.team == t }.sumOf { it.kills }
-                } ?: 0
-                myScore >= bestOther
+            if (matchCfg.teamMode == 1) {
+                val scores = (0 until matchCfg.numTeams).map { t ->
+                    t to if (matchCfg.teamRule > 0) (bases.getOrNull(t)?.score ?: 0) else fighters.filter { it.team == t }.sumOf { it.kills }
+                }
+                winTeam = scores.maxByOrNull { it.second }?.first ?: 0
+                win = (lp.team == winTeam)
             } else {
-                lp.kills >= (fighters.maxOfOrNull { it.kills } ?: 0)
+                val best = fighters.maxByOrNull { it.kills }
+                winFighterId = best?.id ?: lp.id
+                winTeam = best?.team ?: lp.team
+                win = lp.kills >= (best?.kills ?: 0)
             }
-        } else if (!lp.alive && (!matchCfg.isRespawn || (matchCfg.lives > 0 && lp.deaths >= matchCfg.lives))) {
+        } else if (!isLanMatch && !lp.alive && (!matchCfg.isRespawn || (matchCfg.lives > 0 && lp.deaths >= matchCfg.lives))) {
             shouldEnd = true
             win = false
+        } else if (isLanMatch && fighters.none { (it.isPlayer || it.isRemoteHuman) && (it.alive || (matchCfg.isRespawn && (matchCfg.lives == 0 || it.deaths < matchCfg.lives))) }) {
+            shouldEnd = true
+            win = false
+            winTeam = aliveTeams.firstOrNull() ?: -1
         } else if (aliveTeams.size <= 1 && fighters.size > 1) {
             shouldEnd = true
+            winTeam = aliveTeams.firstOrNull() ?: lp.team
             win = aliveTeams.contains(lp.team)
+            winFighterId = fighters.firstOrNull { it.alive && it.team == winTeam }?.id ?: -1
         }
 
         if (shouldEnd) {
+            if (isLanMatch && isLanHost) {
+                onLanSendPacket?.invoke(JSONObject().apply {
+                    put("t", "ev_match_end")
+                    put("winTeam", winTeam)
+                    put("winId", winFighterId)
+                    put("dur", timeSec)
+                }, true)
+            }
             finishMatch(win)
         }
     }
@@ -1549,8 +1822,26 @@ class GameSimulation(
         if (f.nades.isEmpty()) return
         val gType = f.nades.removeAt(0)
         val (startPos, dir) = throwOriginAndDir(f, extraErr)
-        nades.add(GrenadeObj(nextEntityId++, f.id, f.team, gType, startPos, dir.scale(17f), 1.6f))
+        val vel = dir.scale(17f)
+        if (isLanMatch && !isLanHost && f.isPlayer) {
+            onLanSendPacket?.invoke(JSONObject().apply {
+                put("t", "c_action"); put("act", "nade"); put("slot", f.remoteSlotId)
+                put("gType", gType)
+                put("sx", startPos.x); put("sy", startPos.y); put("sz", startPos.z)
+                put("vx", vel.x); put("vy", vel.y); put("vz", vel.z)
+            }, true)
+            audio.play("grenade_pin", 0.65f)
+            return
+        }
+        nades.add(GrenadeObj(nextEntityId++, f.id, f.team, gType, startPos, vel, 1.6f))
         audio.play("grenade_pin", 0.65f, pos = if (f.isPlayer) null else f.pos, maxDist = 25f)
+        if (isLanMatch && isLanHost) {
+            onLanSendPacket?.invoke(JSONObject().apply {
+                put("t", "ev_nade"); put("fid", f.id); put("team", f.team); put("gType", gType)
+                put("sx", startPos.x); put("sy", startPos.y); put("sz", startPos.z)
+                put("vx", vel.x); put("vy", vel.y); put("vz", vel.z)
+            }, true)
+        }
     }
 
     private fun computeThrowArc(p: Fighter) {
@@ -1672,7 +1963,7 @@ class GameSimulation(
                 g.pos.copy(next)
             }
             if (g.fuse <= 0f) {
-                detonateGrenade(g)
+                if (!isLanMatch || isLanHost) detonateGrenade(g)
                 toRemoveN.add(g)
             }
         }
@@ -1681,7 +1972,7 @@ class GameSimulation(
         val toRemoveC = ArrayList<NadeCloudObj>()
         for (cl in clouds) {
             cl.life -= dt
-            if (cl.typeId == 2 || cl.typeId == 4) {
+            if ((cl.typeId == 2 || cl.typeId == 4) && (!isLanMatch || isLanHost)) {
                 cl.tickT += dt
                 if (cl.tickT >= 0.4f) {
                     cl.tickT = 0f
@@ -1718,18 +2009,19 @@ class GameSimulation(
     }
 
     private fun detonateGrenade(g: GrenadeObj) {
+        var spawnedCloud: NadeCloudObj? = null
         when (g.typeId) {
             0 -> {
                 explodeAt(g.pos, 5.2f, 95f, g.ownerId)
-                clouds.add(NadeCloudObj(g.pos.clone(), 0, 5.2f, 0.72f, 0.72f, g.ownerId, g.ownerTeam))
+                spawnedCloud = NadeCloudObj(g.pos.clone(), 0, 5.2f, 0.72f, 0.72f, g.ownerId, g.ownerTeam)
             }
             1 -> {
-                clouds.add(NadeCloudObj(g.pos.clone(), 1, 5.5f, 12f, 12f, g.ownerId, g.ownerTeam))
+                spawnedCloud = NadeCloudObj(g.pos.clone(), 1, 5.5f, 12f, 12f, g.ownerId, g.ownerTeam)
                 audio.play("whoosh", 0.7f, pos = g.pos, maxDist = 35f)
             }
-            2 -> clouds.add(NadeCloudObj(g.pos.clone(), 2, 4.8f, 10f, 10f, g.ownerId, g.ownerTeam))
+            2 -> spawnedCloud = NadeCloudObj(g.pos.clone(), 2, 4.8f, 10f, 10f, g.ownerId, g.ownerTeam)
             3 -> {
-                clouds.add(NadeCloudObj(g.pos.clone(), 3, 5.5f, 2.6f, 2.6f, g.ownerId, g.ownerTeam))
+                spawnedCloud = NadeCloudObj(g.pos.clone(), 3, 5.5f, 2.6f, 2.6f, g.ownerId, g.ownerTeam)
                 for (f in fighters) {
                     if (f.alive && f.team == g.ownerTeam && f.pos.dist(g.pos) < 5.5f) {
                         f.shield = min(50f, f.shield + 50f)
@@ -1738,7 +2030,19 @@ class GameSimulation(
                 }
                 audio.play("power_up", 0.7f, pos = g.pos, maxDist = 30f)
             }
-            4 -> clouds.add(NadeCloudObj(g.pos.clone(), 4, 4.5f, 9f, 9f, g.ownerId, g.ownerTeam))
+            4 -> spawnedCloud = NadeCloudObj(g.pos.clone(), 4, 4.5f, 9f, 9f, g.ownerId, g.ownerTeam)
+        }
+        if (spawnedCloud != null) {
+            clouds.add(spawnedCloud)
+            if (isLanMatch && isLanHost) {
+                onLanSendPacket?.invoke(JSONObject().apply {
+                    put("t", "ev_cloud")
+                    put("type", spawnedCloud.typeId); put("rad", spawnedCloud.radius)
+                    put("life", spawnedCloud.maxLife)
+                    put("oid", spawnedCloud.ownerId); put("oteam", spawnedCloud.ownerTeam)
+                    put("x", spawnedCloud.pos.x); put("y", spawnedCloud.pos.y); put("z", spawnedCloud.pos.z)
+                }, true)
+            }
         }
     }
 
@@ -1841,17 +2145,35 @@ class GameSimulation(
         c.open = true
         c.restockT = 25f
         audio.play("chest_open", 0.85f, pos = c.pos, maxDist = 25f)
+        val spawned = ArrayList<LootObj>()
         fun dropAt(k: Int, kind: String, wId: Int) {
             val ox = c.pos.x + cos(k * 2.1f) * 1.0f
             val oz = c.pos.z + sin(k * 2.1f) * 1.0f
             val gy = world?.groundY(ox, oz, c.pos.y + 1.5f, 5f) ?: c.pos.y
-            loot.add(LootObj(nextEntityId++, kind, wId, Vec3(ox, gy + 0.45f, oz)))
+            val obj = LootObj(nextEntityId++, kind, wId, Vec3(ox, gy + 0.45f, oz))
+            loot.add(obj)
+            spawned.add(obj)
         }
         dropAt(0, "w", randomLootWeapon())
         if (Math.random() < 0.5) dropAt(1, "w", randomLootWeapon())
         dropAt(2, "ammo", 0)
         val r = Math.random()
         dropAt(3, if (r < 0.4) "hp" else if (r < 0.75) "sh" else "nade", 0)
+
+        if (isLanMatch && isLanHost) {
+            onLanSendPacket?.invoke(JSONObject().apply {
+                put("t", "ev_chest")
+                put("cid", c.id)
+                put("items", JSONArray().apply {
+                    spawned.forEach { itObj ->
+                        put(JSONObject().apply {
+                            put("id", itObj.id); put("kind", itObj.kind); put("wId", itObj.weaponId)
+                            put("x", itObj.pos.x); put("y", itObj.pos.y); put("z", itObj.pos.z)
+                        })
+                    }
+                })
+            }, true)
+        }
     }
 
     private fun randomLootWeapon(): Int {
@@ -1899,6 +2221,12 @@ class GameSimulation(
             }
         }
         loot.remove(l)
+        if (isLanMatch && isLanHost) {
+            onLanSendPacket?.invoke(JSONObject().apply {
+                put("t", "ev_pickup")
+                put("fid", f.id); put("lid", l.id); put("kind", l.kind); put("wId", l.weaponId)
+            }, true)
+        }
         return true
     }
 
@@ -2334,4 +2662,535 @@ class GameSimulation(
     }
 
     private fun randRange(min: Float, max: Float): Float = min + Math.random().toFloat() * (max - min)
+
+    // ---- LAN Multiplayer 20Hz State Sync & Event Handlers ----
+
+    private fun modeToCode(mode: String): Int = when (mode) {
+        "plane" -> 0
+        "drop" -> 1
+        "chute" -> 2
+        "dead" -> 4
+        else -> 3
+    }
+
+    private fun codeToMode(code: Int): String = when (code) {
+        0 -> "plane"
+        1 -> "drop"
+        2 -> "chute"
+        4 -> "dead"
+        else -> "normal"
+    }
+
+    private fun packFighterFlags(f: Fighter): Int {
+        var mask = 0
+        if (f.ground) mask = mask or 1
+        if (f.dive) mask = mask or 2
+        if (f.jet) mask = mask or 4
+        if (f.sprint) mask = mask or 8
+        if (f.dodgeActiveT > 0f) mask = mask or 16
+        if (f.ads > 0.4f) mask = mask or 32
+        if (f.meleeSwingT > 0.1f) mask = mask or 64
+        if (f.reloadT >= 0f) mask = mask or 128
+        return mask
+    }
+
+    private fun interpolateNetworkFighter(f: Fighter, dt: Float) {
+        val dx = f.netTargetX - f.pos.x
+        val dy = f.netTargetY - f.pos.y
+        val dz = f.netTargetZ - f.pos.z
+        val distSq = dx * dx + dy * dy + dz * dz
+        if (distSq > 16f) {
+            f.pos.set(f.netTargetX, f.netTargetY, f.netTargetZ)
+        } else {
+            val alpha = min(1f, dt * 18f)
+            f.pos.set(
+                lerpF(f.pos.x, f.netTargetX, alpha),
+                lerpF(f.pos.y, f.netTargetY, alpha),
+                lerpF(f.pos.z, f.netTargetZ, alpha)
+            )
+        }
+        val dYaw = wrapAngle(f.netTargetYaw - f.yaw)
+        f.yaw = wrapAngle(f.yaw + dYaw * min(1f, dt * 18f))
+        f.pitch = lerpF(f.pitch, f.netTargetPitch, min(1f, dt * 18f))
+        if (f.dodgeActiveT > 0f) {
+            f.dodgeOscT += dt * 20f
+        }
+    }
+
+    private fun sendLanClientState() {
+        val lp = getLocalPlayer() ?: return
+        val wId = lp.activeWeaponStat()?.id ?: -1
+        val pkt = JSONObject().apply {
+            put("t", "c_state")
+            put("slot", lp.remoteSlotId)
+            put("x", lp.pos.x); put("y", lp.pos.y); put("z", lp.pos.z)
+            put("vx", lp.vel.x); put("vy", lp.vel.y); put("vz", lp.vel.z)
+            put("yaw", lp.yaw); put("pitch", lp.pitch)
+            put("mc", modeToCode(lp.mode))
+            put("st", lp.stance)
+            put("fl", packFighterFlags(lp))
+            put("wId", wId)
+            put("dual", lp.dualId)
+        }
+        onLanSendPacket?.invoke(pkt, false)
+    }
+
+    private fun broadcastLanWorldState() {
+        val pkt = JSONObject().apply {
+            put("t", "w_state")
+            put("ts", timeSec)
+            if (plane.active) {
+                put("pl", JSONArray().apply {
+                    put(plane.pos.x); put(plane.pos.y); put(plane.pos.z); put(plane.yaw); put(plane.t)
+                })
+            }
+            if (zone.active) {
+                put("zn", JSONArray().apply {
+                    put(zone.center.x); put(zone.center.z); put(zone.r); put(zone.shrinking); put(zone.timer)
+                })
+            }
+            put("f", JSONArray().apply {
+                for (f in fighters) {
+                    put(JSONArray().apply {
+                        put(f.id)
+                        put(f.pos.x); put(f.pos.y); put(f.pos.z)
+                        put(f.vel.x); put(f.vel.y); put(f.vel.z)
+                        put(f.yaw); put(f.pitch)
+                        put(f.hp); put(f.shield)
+                        put(if (f.alive) 1 else 0)
+                        put(modeToCode(f.mode))
+                        put(f.stance)
+                        put(packFighterFlags(f))
+                        put(f.activeWeaponStat()?.id ?: -1)
+                        put(f.dualId)
+                        put(f.kills); put(f.deaths)
+                        put(f.carryingFlagId)
+                        put(f.respT)
+                    })
+                }
+            })
+            if (matchCfg.teamMode == 1) {
+                put("b", JSONArray().apply { bases.forEach { put(it.score) } })
+                put("fl", JSONArray().apply {
+                    flags.forEach { fl ->
+                        put(JSONArray().apply {
+                            put(fl.id); put(fl.state)
+                            put(fl.pos.x); put(fl.pos.y); put(fl.pos.z)
+                            put(fl.carrierId); put(fl.owner); put(fl.homeTeam); put(fl.capProg)
+                        })
+                    }
+                })
+            }
+        }
+        onLanSendPacket?.invoke(pkt, false)
+    }
+
+    fun handleLanNetworkPacket(senderSlot: Int, msg: JSONObject) = synchronized(snapLock) {
+        if (!isLanMatch || !isRunning) return@synchronized
+        val col = world
+        when (msg.optString("t")) {
+            "c_state" -> {
+                if (!isLanHost) return@synchronized
+                val sl = msg.optInt("slot", senderSlot)
+                val f = fighters.firstOrNull { it.remoteSlotId == sl && !it.isPlayer } ?: return@synchronized
+                if (!f.alive) return@synchronized
+                f.netTargetX = msg.optDouble("x", f.pos.x.toDouble()).toFloat()
+                f.netTargetY = msg.optDouble("y", f.pos.y.toDouble()).toFloat()
+                f.netTargetZ = msg.optDouble("z", f.pos.z.toDouble()).toFloat()
+                f.vel.set(
+                    msg.optDouble("vx", 0.0).toFloat(),
+                    msg.optDouble("vy", 0.0).toFloat(),
+                    msg.optDouble("vz", 0.0).toFloat()
+                )
+                f.netTargetYaw = msg.optDouble("yaw", f.yaw.toDouble()).toFloat()
+                f.netTargetPitch = msg.optDouble("pitch", f.pitch.toDouble()).toFloat()
+                f.hasNetTarget = true
+                if (!plane.active && f.mode == "plane") {
+                    f.mode = "normal"
+                } else {
+                    f.mode = codeToMode(msg.optInt("mc", 3))
+                }
+                f.stance = msg.optInt("st", 0).coerceIn(0, 2)
+                f.height = floatArrayOf(1.75f, 1.15f, 0.55f)[f.stance]
+                val mask = msg.optInt("fl", 1)
+                f.ground = (mask and 1) != 0
+                f.dive = (mask and 2) != 0
+                f.jet = (mask and 4) != 0
+                f.sprint = (mask and 8) != 0
+                f.dodgeActiveT = if ((mask and 16) != 0) 0.15f else 0f
+                f.ads = if ((mask and 32) != 0) 1f else 0f
+                if ((mask and 128) != 0 && f.reloadT < 0f) f.reloadT = 0.5f else if ((mask and 128) == 0) f.reloadT = -1f
+                val wId = msg.optInt("wId", -1)
+                if (wId >= 0 && f.activeWeaponStat()?.id != wId) {
+                    val existingSlot = (0..4).indexOfFirst { f.inv[it]?.w == wId }
+                    if (existingSlot >= 0) {
+                        f.curSlot = existingSlot
+                    } else {
+                        equipWeaponToSlot(f, wId, 1)
+                        f.curSlot = 1
+                    }
+                }
+                f.dualId = msg.optInt("dual", 0)
+            }
+            "c_action" -> {
+                if (!isLanHost) return@synchronized
+                val sl = msg.optInt("slot", senderSlot)
+                val f = fighters.firstOrNull { it.remoteSlotId == sl && !it.isPlayer } ?: return@synchronized
+                when (msg.optString("act")) {
+                    "fire" -> {
+                        if (!f.alive) return@synchronized
+                        val wId = msg.optInt("wId", -1)
+                        if (wId >= 0 && f.activeWeaponStat()?.id != wId) {
+                            val idx = (0..4).indexOfFirst { f.inv[it]?.w == wId }
+                            if (idx >= 0) f.curSlot = idx else { equipWeaponToSlot(f, wId, 1); f.curSlot = 1 }
+                        }
+                        f.fireCd = 0f
+                        f.reloadT = -1f
+                        f.activeWeaponSlot()?.let { if (it.mag <= 0) it.mag = 1 }
+                        val orig = Vec3(msg.optDouble("ox").toFloat(), msg.optDouble("oy").toFloat(), msg.optDouble("oz").toFloat())
+                        val dir = Vec3(msg.optDouble("dx").toFloat(), msg.optDouble("dy").toFloat(), msg.optDouble("dz", 1.0).toFloat()).normalize()
+                        val muz = if (msg.has("mx")) Vec3(msg.optDouble("mx").toFloat(), msg.optDouble("my").toFloat(), msg.optDouble("mz").toFloat()) else null
+                        fireWeapon(f, overrideDir = dir, overrideOrigin = orig, overrideMuzzle = muz)
+                    }
+                    "nade" -> {
+                        if (!f.alive || f.nades.isEmpty()) return@synchronized
+                        val gType = msg.optInt("gType", 1).coerceIn(0, GameCatalog.GRENADES.lastIndex)
+                        if (!f.nades.remove(gType)) f.nades.removeAt(0)
+                        val sp = Vec3(msg.optDouble("sx").toFloat(), msg.optDouble("sy").toFloat(), msg.optDouble("sz").toFloat())
+                        val vel = Vec3(msg.optDouble("vx").toFloat(), msg.optDouble("vy").toFloat(), msg.optDouble("vz").toFloat())
+                        nades.add(GrenadeObj(nextEntityId++, f.id, f.team, gType, sp, vel, 1.6f))
+                        audio.play("grenade_pin", 0.65f, pos = f.pos, maxDist = 25f)
+                        onLanSendPacket?.invoke(JSONObject().apply {
+                            put("t", "ev_nade"); put("fid", f.id); put("team", f.team); put("gType", gType)
+                            put("sx", sp.x); put("sy", sp.y); put("sz", sp.z)
+                            put("vx", vel.x); put("vy", vel.y); put("vz", vel.z)
+                        }, true)
+                    }
+                    "chest" -> {
+                        if (!f.alive) return@synchronized
+                        val cid = msg.optInt("cid", -1)
+                        chests.firstOrNull { it.id == cid && !it.open }?.let { openChest(it, f) }
+                    }
+                    "pickup" -> {
+                        if (!f.alive) return@synchronized
+                        val lid = msg.optInt("lid", -1)
+                        loot.firstOrNull { it.id == lid }?.let { pickupLoot(f, it) }
+                    }
+                    "drop_w" -> {
+                        val wId = msg.optInt("wId", -1)
+                        if (wId >= 0) {
+                            val obj = LootObj(nextEntityId++, "w", wId, Vec3(msg.optDouble("x").toFloat(), msg.optDouble("y").toFloat(), msg.optDouble("z").toFloat()))
+                            loot.add(obj)
+                            onLanSendPacket?.invoke(JSONObject().apply {
+                                put("t", "ev_loot_add")
+                                put("lid", obj.id); put("kind", obj.kind); put("wId", obj.weaponId)
+                                put("x", obj.pos.x); put("y", obj.pos.y); put("z", obj.pos.z)
+                            }, true)
+                        }
+                    }
+                    "respawn" -> {
+                        if (!f.alive && matchCfg.isRespawn && col != null && (matchCfg.lives == 0 || f.deaths < matchCfg.lives)) {
+                            respawnAtArena(f, col)
+                            onLanSendPacket?.invoke(JSONObject().apply {
+                                put("t", "ev_respawn")
+                                put("fid", f.id)
+                                put("x", f.pos.x); put("y", f.pos.y); put("z", f.pos.z)
+                            }, true)
+                        }
+                    }
+                }
+            }
+            "peer_left" -> {
+                if (!isLanHost) return@synchronized
+                val sl = msg.optInt("slot", senderSlot)
+                val f = fighters.firstOrNull { it.remoteSlotId == sl && !it.isPlayer } ?: return@synchronized
+                if (f.alive) {
+                    f.alive = false
+                    f.mode = "dead"
+                    f.hp = 0f
+                    toast("${f.name} a quitté la partie", 2.2f)
+                    onLanSendPacket?.invoke(JSONObject().apply {
+                        put("t", "ev_elim"); put("vid", f.id); put("kid", -1); put("head", false); put("cause", "déconnexion")
+                    }, true)
+                    checkMatchEnd(false)
+                }
+            }
+            "w_state" -> {
+                if (isLanHost) return@synchronized
+                timeSec = msg.optDouble("ts", timeSec.toDouble()).toFloat()
+                msg.optJSONArray("pl")?.let { pl ->
+                    if (pl.length() >= 5) {
+                        plane.active = true
+                        plane.pos.set(pl.getDouble(0).toFloat(), pl.getDouble(1).toFloat(), pl.getDouble(2).toFloat())
+                        plane.yaw = pl.getDouble(3).toFloat()
+                        plane.t = pl.getDouble(4).toFloat()
+                    }
+                } ?: run {
+                    if (plane.active) {
+                        plane.active = false
+                        audio.setPlaneLoop(false)
+                        getLocalPlayer()?.let { lp ->
+                            if (lp.mode == "plane") jumpFromPlane(lp)
+                        }
+                    }
+                }
+                msg.optJSONArray("zn")?.let { zn ->
+                    if (zn.length() >= 5) {
+                        zone.active = true
+                        zone.center.x = zn.getDouble(0).toFloat()
+                        zone.center.z = zn.getDouble(1).toFloat()
+                        zone.r = zn.getDouble(2).toFloat()
+                        zone.shrinking = zn.getBoolean(3)
+                        zone.timer = zn.getDouble(4).toFloat()
+                    }
+                }
+                val fArr = msg.optJSONArray("f")
+                if (fArr != null) {
+                    for (i in 0 until fArr.length()) {
+                        val row = fArr.optJSONArray(i) ?: continue
+                        val fid = row.getInt(0)
+                        val f = fighters.firstOrNull { it.id == fid } ?: continue
+                        f.hp = row.getDouble(9).toFloat()
+                        f.shield = row.getDouble(10).toFloat()
+                        f.alive = row.getInt(11) == 1
+                        f.kills = row.getInt(17)
+                        f.deaths = row.getInt(18)
+                        f.carryingFlagId = row.getInt(19)
+                        f.respT = row.getDouble(20).toFloat()
+                        if (!f.isPlayer) {
+                            f.netTargetX = row.getDouble(1).toFloat()
+                            f.netTargetY = row.getDouble(2).toFloat()
+                            f.netTargetZ = row.getDouble(3).toFloat()
+                            f.vel.set(row.getDouble(4).toFloat(), row.getDouble(5).toFloat(), row.getDouble(6).toFloat())
+                            f.netTargetYaw = row.getDouble(7).toFloat()
+                            f.netTargetPitch = row.getDouble(8).toFloat()
+                            f.hasNetTarget = true
+                            f.mode = codeToMode(row.getInt(12))
+                            f.stance = row.getInt(13).coerceIn(0, 2)
+                            f.height = floatArrayOf(1.75f, 1.15f, 0.55f)[f.stance]
+                            val mask = row.getInt(14)
+                            f.ground = (mask and 1) != 0
+                            f.dive = (mask and 2) != 0
+                            f.jet = (mask and 4) != 0
+                            f.sprint = (mask and 8) != 0
+                            f.dodgeActiveT = if ((mask and 16) != 0) 0.15f else 0f
+                            f.ads = if ((mask and 32) != 0) 1f else 0f
+                            if ((mask and 64) != 0) f.meleeSwingT = 0.6f
+                            if ((mask and 128) != 0 && f.reloadT < 0f) f.reloadT = 0.5f else if ((mask and 128) == 0) f.reloadT = -1f
+                            val wId = row.getInt(15)
+                            if (wId >= 0 && f.activeWeaponStat()?.id != wId) {
+                                val idx = (0..4).indexOfFirst { f.inv[it]?.w == wId }
+                                if (idx >= 0) f.curSlot = idx else { equipWeaponToSlot(f, wId, 1); f.curSlot = 1 }
+                            }
+                            f.dualId = row.getInt(16)
+                        } else if (!f.alive) {
+                            f.mode = "dead"
+                        }
+                    }
+                }
+                msg.optJSONArray("b")?.let { bArr ->
+                    for (i in 0 until min(bArr.length(), bases.size)) {
+                        bases[i].score = bArr.getInt(i)
+                    }
+                }
+                msg.optJSONArray("fl")?.let { flArr ->
+                    for (i in 0 until flArr.length()) {
+                        val row = flArr.optJSONArray(i) ?: continue
+                        val flId = row.getInt(0)
+                        val fl = flags.firstOrNull { it.id == flId } ?: continue
+                        fl.state = row.getString(1)
+                        fl.pos.set(row.getDouble(2).toFloat(), row.getDouble(3).toFloat(), row.getDouble(4).toFloat())
+                        fl.carrierId = row.getInt(5)
+                        fl.owner = row.getInt(6)
+                        fl.homeTeam = row.getInt(7)
+                        fl.capProg = row.getDouble(8).toFloat()
+                    }
+                }
+            }
+            "ev_fire" -> {
+                if (isLanHost) return@synchronized
+                val fid = msg.optInt("fid", -1)
+                val f = fighters.firstOrNull { it.id == fid }
+                if (f != null && !f.isPlayer) {
+                    f.lastFireT = timeSec
+                    f.flashT = 0.06f
+                    val wId = msg.optInt("wId", -1)
+                    val st = GameCatalog.WEAPON_STATS.getOrNull(wId)
+                    val mx = msg.optDouble("mx").toFloat()
+                    val my = msg.optDouble("my").toFloat()
+                    val mz = msg.optDouble("mz").toFloat()
+                    val hx = msg.optDouble("hx").toFloat()
+                    val hy = msg.optDouble("hy").toFloat()
+                    val hz = msg.optDouble("hz").toFloat()
+                    val muz = Vec3(mx, my, mz)
+                    if (st != null) {
+                        if (st.isFlame) {
+                            val dir = Vec3(hx - mx, hy - my, hz - mz).normalize()
+                            val rightVec = Vec3(cos(f.yaw), 0f, -sin(f.yaw))
+                            val upVec = Vec3().cross(rightVec, dir).normalize()
+                            spawnFlameStream(muz, dir, rightVec, upVec)
+                            audio.play("flame", 0.65f, pos = f.pos, maxDist = 35f)
+                        } else if (msg.optBoolean("rkt", false)) {
+                            val dir = Vec3(hx, hy, hz).normalize()
+                            val isFlr = msg.optBoolean("flr", false)
+                            rockets.add(RocketObj(nextEntityId++, f.id, f.team, muz, dir.scale(st.projSpeed), st.dmg, st.blastRadius, st.projGravity, if (isFlr) 3.2f else 4f, isFlr))
+                            audio.play(GameCatalog.weaponShotSfx(st), 0.75f, pos = f.pos, maxDist = 45f)
+                        } else if (st.isMelee) {
+                            f.meleeSwingT = 1f
+                            audio.play("knife", 0.75f, pos = f.pos, maxDist = 18f)
+                        } else {
+                            tracers.add(TracerObj(muz, Vec3(hx, hy, hz), msg.optInt("col", 0xFFE680), 0.08f, 0.08f))
+                            audio.play(GameCatalog.weaponShotSfx(st), 0.75f, pos = f.pos, maxDist = 45f)
+                        }
+                    }
+                }
+            }
+            "ev_dmg" -> {
+                if (isLanHost) return@synchronized
+                val vid = msg.optInt("vid", -1)
+                val aid = msg.optInt("aid", -1)
+                val isHead = msg.optBoolean("head", false)
+                val victim = fighters.firstOrNull { it.id == vid } ?: return@synchronized
+                val attacker = fighters.firstOrNull { it.id == aid }
+                victim.hp = msg.optDouble("hp", victim.hp.toDouble()).toFloat()
+                victim.shield = msg.optDouble("sh", victim.shield.toDouble()).toFloat()
+                if (attacker?.isPlayer == true) {
+                    hitmarkerTimer = 0.22f
+                    audio.play("hitmarker", 0.7f)
+                    if (isHead) {
+                        headshotBannerTimer = 1.5f
+                        audio.playHeadshotVoice()
+                    }
+                }
+                if (victim.isPlayer) {
+                    damageFlashAlpha = 0.65f
+                    audio.play("hurt", 0.65f)
+                    if (msg.has("sx")) {
+                        val sx = msg.optDouble("sx").toFloat()
+                        val sz = msg.optDouble("sz").toFloat()
+                        damageDirAngle = wrapAngle(atan2(-(sx - victim.pos.x), -(sz - victim.pos.z)) - victim.yaw)
+                        damageDirTimer = 1.1f
+                    }
+                }
+            }
+            "ev_elim" -> {
+                if (isLanHost) return@synchronized
+                val vid = msg.optInt("vid", -1)
+                val kid = msg.optInt("kid", -1)
+                val isHead = msg.optBoolean("head", false)
+                val cause = msg.optString("cause", "bullet")
+                val victim = fighters.firstOrNull { it.id == vid } ?: return@synchronized
+                val killer = fighters.firstOrNull { it.id == kid }
+                if (msg.has("vx")) {
+                    victim.vel.set(msg.optDouble("vx").toFloat(), msg.optDouble("vy").toFloat(), msg.optDouble("vz").toFloat())
+                }
+                handleElimination(victim, killer, isHead, cause, null)
+            }
+            "ev_nade" -> {
+                if (isLanHost) return@synchronized
+                val fid = msg.optInt("fid", -1)
+                if (fid == getLocalPlayer()?.id) return@synchronized
+                val gType = msg.optInt("gType", 1)
+                val team = msg.optInt("team", 0)
+                val sp = Vec3(msg.optDouble("sx").toFloat(), msg.optDouble("sy").toFloat(), msg.optDouble("sz").toFloat())
+                val vel = Vec3(msg.optDouble("vx").toFloat(), msg.optDouble("vy").toFloat(), msg.optDouble("vz").toFloat())
+                nades.add(GrenadeObj(nextEntityId++, fid, team, gType, sp, vel, 1.6f))
+                audio.play("grenade_pin", 0.65f, pos = sp, maxDist = 25f)
+            }
+            "ev_cloud" -> {
+                if (isLanHost) return@synchronized
+                val type = msg.optInt("type", 0)
+                val rad = msg.optDouble("rad", 5.0).toFloat()
+                val life = msg.optDouble("life", 2.0).toFloat()
+                val pos = Vec3(msg.optDouble("x").toFloat(), msg.optDouble("y").toFloat(), msg.optDouble("z").toFloat())
+                clouds.add(NadeCloudObj(pos, type, rad, life, life, msg.optInt("oid", -1), msg.optInt("oteam", 0)))
+                when (type) {
+                    0 -> { audio.play("explosion_big", 0.9f, pos = pos, maxDist = 90f); spawnImpactParticles(pos, 0xFF8C1A, 16) }
+                    1 -> audio.play("whoosh", 0.7f, pos = pos, maxDist = 35f)
+                    3 -> audio.play("power_up", 0.7f, pos = pos, maxDist = 30f)
+                }
+            }
+            "ev_chest" -> {
+                if (isLanHost) return@synchronized
+                val cid = msg.optInt("cid", -1)
+                chests.firstOrNull { it.id == cid }?.let { c ->
+                    c.open = true
+                    c.restockT = 25f
+                    audio.play("chest_open", 0.85f, pos = c.pos, maxDist = 25f)
+                }
+                val items = msg.optJSONArray("items")
+                if (items != null) {
+                    for (i in 0 until items.length()) {
+                        val it = items.optJSONObject(i) ?: continue
+                        loot.add(
+                            LootObj(
+                                it.getInt("id"),
+                                it.getString("kind"),
+                                it.getInt("wId"),
+                                Vec3(it.getDouble("x").toFloat(), it.getDouble("y").toFloat(), it.getDouble("z").toFloat())
+                            )
+                        )
+                    }
+                }
+            }
+            "ev_pickup" -> {
+                if (isLanHost) return@synchronized
+                val fid = msg.optInt("fid", -1)
+                val lid = msg.optInt("lid", -1)
+                val targetLoot = loot.firstOrNull { it.id == lid }
+                val f = fighters.firstOrNull { it.id == fid }
+                if (f != null && targetLoot != null) {
+                    pickupLoot(f, targetLoot)
+                } else if (targetLoot != null) {
+                    loot.remove(targetLoot)
+                }
+            }
+            "ev_loot_add" -> {
+                if (isLanHost) return@synchronized
+                loot.add(
+                    LootObj(
+                        msg.getInt("lid"),
+                        msg.getString("kind"),
+                        msg.getInt("wId"),
+                        Vec3(msg.getDouble("x").toFloat(), msg.getDouble("y").toFloat(), msg.getDouble("z").toFloat())
+                    )
+                )
+            }
+            "ev_respawn" -> {
+                if (isLanHost) return@synchronized
+                val fid = msg.optInt("fid", -1)
+                val f = fighters.firstOrNull { it.id == fid } ?: return@synchronized
+                val nx = msg.optDouble("x").toFloat()
+                val ny = msg.optDouble("y").toFloat()
+                val nz = msg.optDouble("z").toFloat()
+                f.pos.set(nx, ny, nz)
+                f.netTargetX = nx; f.netTargetY = ny; f.netTargetZ = nz
+                f.vel.set(0f, 0f, 0f)
+                f.hp = 100f; f.shield = 0f; f.alive = true; f.mode = "normal"
+                f.respawnReady = false; f.respT = 0f; f.deadT = 0f
+                f.inv.forEach { sl ->
+                    if (sl != null) {
+                        val st = GameCatalog.WEAPON_STATS.getOrNull(sl.w)
+                        if (st != null) {
+                            sl.mag = st.mag
+                            sl.res = st.mag * (st.mags - 1).coerceAtLeast(1)
+                        }
+                    }
+                }
+                if (f.isPlayer) {
+                    tpsEyeInit = false
+                    input.sprintToggle = false
+                }
+            }
+            "ev_match_end" -> {
+                if (isLanHost) return@synchronized
+                timeSec = msg.optDouble("dur", timeSec.toDouble()).toFloat()
+                val winTeam = msg.optInt("winTeam", -1)
+                val winId = msg.optInt("winId", -1)
+                val lp = getLocalPlayer()
+                val didWin = lp != null && (lp.id == winId || (winTeam >= 0 && lp.team == winTeam))
+                finishMatch(didWin)
+            }
+        }
+    }
 }

@@ -9,15 +9,25 @@ class PrefStorage(context: Context) {
     private val prefs = context.getSharedPreferences("arene_royale_prefs", Context.MODE_PRIVATE)
 
     data class LoadedAll(
+        val clientId: String,
         val profile: ProfileState,
         val settings: SettingsState,
         val loadout: LoadoutConfig,
         val matchCfg: MatchConfig
     )
 
+    fun getOrCreateClientId(): String {
+        val existing = prefs.getString("lan_client_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        prefs.edit().putString("lan_client_id", created).apply()
+        return created
+    }
+
     fun load(): LoadedAll {
+        val cid = getOrCreateClientId()
         val raw = prefs.getString("state_json", null) ?: return LoadedAll(
-            ProfileState(), SettingsState(), LoadoutConfig(), MatchConfig()
+            cid, ProfileState(), SettingsState(), LoadoutConfig(), MatchConfig()
         )
         return try {
             val root = JSONObject(raw)
@@ -111,9 +121,9 @@ class PrefStorage(context: Context) {
                 )
             } ?: MatchConfig()
 
-            LoadedAll(pf, st, cfg, m)
+            LoadedAll(cid, pf, st, cfg, m)
         } catch (_: Exception) {
-            LoadedAll(ProfileState(), SettingsState(), LoadoutConfig(), MatchConfig())
+            LoadedAll(cid, ProfileState(), SettingsState(), LoadoutConfig(), MatchConfig())
         }
     }
 

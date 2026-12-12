@@ -404,33 +404,35 @@ class WorldCollider(
 
     fun cellPos(i: Int, j: Int): Vec3 = Vec3(x0 + i + 0.5f, heights[j * w + i], z0 + j + 0.5f)
 
-    fun randomWalk(): Vec3 {
+    private fun randFloat(rng: java.util.Random?): Float = rng?.nextFloat() ?: Math.random().toFloat()
+
+    fun randomWalk(rng: java.util.Random? = null): Vec3 {
         if (walkableCells.isEmpty()) return Vec3(0f, 1f, 0f)
-        val idx = walkableCells[(Math.random() * walkableCells.size).toInt().coerceIn(0, walkableCells.lastIndex)]
+        val idx = walkableCells[(randFloat(rng) * walkableCells.size).toInt().coerceIn(0, walkableCells.lastIndex)]
         return cellPos(idx % w, idx / w)
     }
 
-    fun randomWalkSurface(): Vec3 {
+    fun randomWalkSurface(rng: java.util.Random? = null): Vec3 {
         if (walkableCells.isEmpty()) return Vec3(0f, 1f, 0f)
         repeat(16) {
-            val idx = walkableCells[(Math.random() * walkableCells.size).toInt().coerceIn(0, walkableCells.lastIndex)]
+            val idx = walkableCells[(randFloat(rng) * walkableCells.size).toInt().coerceIn(0, walkableCells.lastIndex)]
             val p = cellPos(idx % w, idx / w)
             val gy = groundY(p.x, p.z, 80f, 120f)
             if (gy != null) return Vec3(p.x, gy, p.z)
         }
-        val p = randomWalk()
+        val p = randomWalk(rng)
         val gy = groundY(p.x, p.z, 80f, 120f) ?: p.y
         return Vec3(p.x, gy, p.z)
     }
 
-    fun randomWalkUnderground(): Vec3 {
+    fun randomWalkUnderground(rng: java.util.Random? = null): Vec3 {
         val candAnchors = arrayOf(
             Vec3(0f, 0f, 0f), Vec3(4f, 0f, 0f), Vec3(-4f, 0f, 0f),
             Vec3(0f, 0f, 6f), Vec3(0f, 0f, -6f), Vec3(8f, 0f, 4f), Vec3(-8f, 0f, -4f)
         )
         repeat(80) {
-            val rx = -22f + Math.random().toFloat() * 44f
-            val rz = -22f + Math.random().toFloat() * 44f
+            val rx = -22f + randFloat(rng) * 44f
+            val rz = -22f + randFloat(rng) * 44f
             val fy = groundY(rx, rz, 2.8f, 5.5f)
             val roofY = groundY(rx, rz, 80f, 76.8f)
             if (fy != null && fy in -0.5f..2.2f && roofY != null && roofY > fy + 2.4f) {
@@ -440,7 +442,7 @@ class WorldCollider(
                 }
             }
         }
-        val fb = candAnchors[(Math.random() * candAnchors.size).toInt().coerceIn(0, candAnchors.lastIndex)]
+        val fb = candAnchors[(randFloat(rng) * candAnchors.size).toInt().coerceIn(0, candAnchors.lastIndex)]
         val gy = groundY(fb.x, fb.z, 2.8f, 5.5f) ?: 0f
         return Vec3(fb.x, gy, fb.z)
     }

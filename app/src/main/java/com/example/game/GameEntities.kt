@@ -104,6 +104,13 @@ class Fighter(
 
     var carryingFlagId: Int = -1
     var remoteSlotId: Int = -1
+    var isRemoteHuman: Boolean = false
+    var netTargetX: Float = 0f
+    var netTargetY: Float = 0f
+    var netTargetZ: Float = 0f
+    var netTargetYaw: Float = 0f
+    var netTargetPitch: Float = 0f
+    var hasNetTarget: Boolean = false
     var ai: BotAiState? = null
     var pose: ActorPose? = null
     var swingYaw: Float = 0f
