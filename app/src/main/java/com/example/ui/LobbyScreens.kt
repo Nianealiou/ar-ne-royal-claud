@@ -341,7 +341,7 @@ fun LobbyScreen(
                 val label = when {
                     updateInfo.downloading -> "MAJ ${(updateInfo.downloadProgress * 100).toInt()}%"
                     updateInfo.error != null -> "RÉESSAYER MAJ"
-                    else -> "MAJ v${updateInfo.latestVersion}"
+                    else -> "MAJ ${updateInfo.targetLabel()}"
                 }
                 Row(
                     modifier = Modifier

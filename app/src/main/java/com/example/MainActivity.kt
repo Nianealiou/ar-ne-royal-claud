@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
                             onSelectSetTab = viewModel::setSetTab,
                             onUpdateSettings = viewModel::updateSettings,
                             onToggleCredits = viewModel::setShowCredits,
-                            onCheckUpdates = viewModel::checkForUpdates,
+                            onCheckUpdates = { viewModel.checkForUpdates(8500L) },
                             onUpdateClick = { viewModel.downloadAndInstallUpdate(this@MainActivity) },
                             onBack = { viewModel.handleBackPressed() }
                         )

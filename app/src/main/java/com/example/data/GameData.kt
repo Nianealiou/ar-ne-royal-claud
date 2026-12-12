@@ -121,7 +121,12 @@ data class AppUpdateInfo(
     val downloading: Boolean = false,
     val downloadProgress: Float = 0f,
     val error: String? = null
-)
+) {
+    fun targetLabel(): String {
+        val ver = latestVersion.ifBlank { currentVersion }
+        return if (ver == currentVersion && latestBuild > 0) "v$ver (b.$latestBuild)" else "v$ver"
+    }
+}
 
 data class LookConfig(
     val top: Int? = null,

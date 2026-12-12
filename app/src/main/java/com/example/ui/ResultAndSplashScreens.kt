@@ -254,10 +254,11 @@ fun SplashScreen(
                     }
                 }
                 UpdateCheckStatus.UPDATE_AVAILABLE -> {
+                    val targetLabel = updateInfo.targetLabel()
                     val updateLabel = when {
                         updateInfo.downloading -> "TÉLÉCHARGEMENT ${(updateInfo.downloadProgress * 100).toInt()}%"
-                        updateInfo.error != null -> "RÉESSAYER MAJ v${updateInfo.latestVersion}"
-                        else -> "METTRE À JOUR VERS v${updateInfo.latestVersion}"
+                        updateInfo.error != null -> "RÉESSAYER MAJ $targetLabel"
+                        else -> "METTRE À JOUR VERS $targetLabel"
                     }
                     Row(
                         modifier = Modifier

@@ -28,6 +28,9 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 data class MainUiState(
     val screen: AppScreen = AppScreen.SPLASH,
@@ -355,16 +358,34 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         return "$url${sep}t=${System.currentTimeMillis()}"
     }
 
-    private fun fetchJsonNoStore(endpoint: String, acceptHeader: String, timeoutMs: Int = 2500): JSONObject? {
-        val conn = (URL(withAntiCacheQuery(endpoint)).openConnection() as HttpURLConnection).apply {
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            useCaches = false
-            setRequestProperty("Accept", acceptHeader)
-            setRequestProperty("Cache-Control", "no-store, no-cache, max-age=0")
-            setRequestProperty("Pragma", "no-cache")
-            setRequestProperty("User-Agent", "AreneRoyale/${BuildConfig.VERSION_NAME}")
+    private fun fetchJsonNoStore(endpoint: String, acceptHeader: String, timeoutMs: Int = 3500): JSONObject? {
+        var targetUrl = withAntiCacheQuery(endpoint)
+        var activeConn: HttpURLConnection? = null
+        var redirects = 0
+        while (redirects < 5) {
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                useCaches = false
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", acceptHeader)
+                setRequestProperty("Cache-Control", "no-store, no-cache, max-age=0")
+                setRequestProperty("Pragma", "no-cache")
+                setRequestProperty("User-Agent", "AreneRoyale/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) return null
+                targetUrl = loc
+                redirects++
+            } else {
+                activeConn = conn
+                break
+            }
         }
+        val conn = activeConn ?: return null
         return try {
             if (conn.responseCode !in 200..299) null
             else {
@@ -385,17 +406,27 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun parseIsoUtcMs(iso: String): Long {
+        if (iso.isBlank()) return 0L
+        val cleaned = iso.trim().replace(Regex("""\.\d+Z$"""), "Z")
+        return runCatching {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.parse(cleaned)?.time ?: 0L
+        }.getOrDefault(0L)
+    }
+
     private data class RemoteUpdateCandidate(
         val version: String,
         val build: Int,
+        val sha: String,
+        val updatedAtMs: Long,
         val apkUrl: String,
         val apkName: String,
         val releasePageUrl: String
     )
 
-    private fun fetchVersionJsonCandidate(): RemoteUpdateCandidate? {
-        val url = "https://raw.githubusercontent.com/${BuildConfig.GITHUB_REPO}/main/version.json"
-        val json = runCatching { fetchJsonNoStore(url, "application/json", 2500) }.getOrNull() ?: return null
+    private fun parseVersionJsonObject(json: JSONObject): RemoteUpdateCandidate? {
         val ver = listOf(
             json.optString("version", ""),
             json.optString("versionName", ""),
@@ -407,76 +438,142 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             json.has("buildNumber") -> json.optInt("buildNumber", 0)
             else -> 0
         }
-        if (ver.isBlank() && build <= 0) return null
-        val apkUrl = listOf(
+        val sha = json.optString("sha", "").trim()
+        val updatedAtMs = parseIsoUtcMs(json.optString("updatedAt", ""))
+        if (ver.isBlank() && build <= 0 && sha.isBlank()) return null
+
+        val preferAndroid14 = Build.VERSION.SDK_INT >= 34
+        val compatUrl = json.optString("apkUrlCompat", "").trim()
+        val mainUrl = listOf(
             json.optString("apkUrl", ""),
             json.optString("downloadUrl", ""),
             json.optString("url", "")
         ).firstOrNull { it.isNotBlank() }.orEmpty()
+        val chosenUrl = if (!preferAndroid14 && compatUrl.isNotBlank()) compatUrl else mainUrl
+        val chosenName = when {
+            chosenUrl.endsWith(".apk", ignoreCase = true) -> chosenUrl.substringAfterLast('/')
+            ver.isNotBlank() -> "AreneRoyale-v$ver.apk"
+            else -> "AreneRoyale-update.apk"
+        }
         val releaseUrl = json.optString("releaseUrl", "")
         return RemoteUpdateCandidate(
-            version = ver.ifBlank { BuildConfig.VERSION_NAME },
+            version = ver,
             build = build,
-            apkUrl = apkUrl,
-            apkName = if (ver.isNotBlank()) "AreneRoyale-v$ver.apk" else "AreneRoyale-update.apk",
+            sha = sha,
+            updatedAtMs = updatedAtMs,
+            apkUrl = chosenUrl,
+            apkName = chosenName,
             releasePageUrl = releaseUrl
         )
     }
 
-    private fun fetchGitHubReleaseCandidate(): RemoteUpdateCandidate? {
+    private fun fetchVersionJsonCandidate(timeoutMs: Int): RemoteUpdateCandidate? {
+        val endpoints = listOf(
+            "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest/download/version.json",
+            "https://raw.githubusercontent.com/${BuildConfig.GITHUB_REPO}/main/version.json"
+        )
+        for (url in endpoints) {
+            val json = runCatching { fetchJsonNoStore(url, "application/json", timeoutMs) }.getOrNull() ?: continue
+            val parsed = parseVersionJsonObject(json)
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    private fun fetchGitHubReleaseCandidate(timeoutMs: Int): RemoteUpdateCandidate? {
         val json = runCatching {
-            fetchJsonNoStore("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest", "application/vnd.github+json", 2500)
-                ?: fetchJsonNoStore("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases?per_page=5", "application/vnd.github+json", 2500)
+            fetchJsonNoStore("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest", "application/vnd.github+json", timeoutMs)
+                ?: fetchJsonNoStore("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases?per_page=5", "application/vnd.github+json", timeoutMs)
         }.getOrNull() ?: return null
 
         val rawTag = json.optString("tag_name", "").trim()
         val title = json.optString("name", "")
         val notes = json.optString("body", "")
-        val verRegex = Regex("""v?(\d+(?:\.\d+)+)""", RegexOption.IGNORE_CASE)
+        val dottedVerRegex = Regex("""\bv?(\d+(?:\.\d+)+)\b""", RegexOption.IGNORE_CASE)
+        val singleVRegex = Regex("""\bv(\d+)\b""", RegexOption.IGNORE_CASE)
         val parsedVer = listOf(rawTag, title, notes)
-            .firstNotNullOfOrNull { txt -> verRegex.find(txt)?.groupValues?.getOrNull(1) }
+            .firstNotNullOfOrNull { txt ->
+                dottedVerRegex.find(txt)?.groupValues?.getOrNull(1)
+                    ?: singleVRegex.find(txt)?.groupValues?.getOrNull(1)
+            }
             .orEmpty()
         val buildMatch = Regex("""build[:\s#]*(\d+)""", RegexOption.IGNORE_CASE)
             .find("$title $notes")
             ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val shaMatch = Regex("""\(([0-9a-f]{7,40})\)""", RegexOption.IGNORE_CASE)
+            .find(notes)
+            ?.groupValues?.getOrNull(1)
+            .orEmpty()
+            .ifBlank {
+                json.optString("target_commitish", "").trim().takeIf { it.matches(Regex("[0-9a-fA-F]{7,40}")) }.orEmpty()
+            }
+        var updatedMs = parseIsoUtcMs(json.optString("published_at", ""))
 
         val assets = json.optJSONArray("assets")
         var matchedUrl = ""
         var matchedName = ""
+        var matchedUpdatedMs = 0L
         var fallbackUrl = ""
         var fallbackName = ""
+        var fallbackUpdatedMs = 0L
+        var versionJsonAssetUrl = ""
         val preferAndroid14 = Build.VERSION.SDK_INT >= 34
         if (assets != null) {
             for (i in 0 until assets.length()) {
                 val obj = assets.optJSONObject(i) ?: continue
                 val name = obj.optString("name", "")
                 val dl = obj.optString("browser_download_url", "")
+                if (name.equals("version.json", ignoreCase = true) && dl.isNotBlank()) {
+                    versionJsonAssetUrl = dl
+                    continue
+                }
                 if (!name.endsWith(".apk", ignoreCase = true) || dl.isBlank()) continue
+                val aUpdated = parseIsoUtcMs(obj.optString("updated_at", ""))
                 if (fallbackUrl.isBlank()) {
                     fallbackUrl = dl
                     fallbackName = name
+                    fallbackUpdatedMs = aUpdated
                 }
                 val isCompat = name.contains("Compat", ignoreCase = true)
                 val isModern = name.contains("Android14", ignoreCase = true)
                 if ((preferAndroid14 && isModern) || (!preferAndroid14 && isCompat)) {
                     matchedUrl = dl
                     matchedName = name
-                    break
+                    matchedUpdatedMs = aUpdated
                 }
             }
         }
+        val bestAssetUpdated = if (matchedUpdatedMs > 0L) matchedUpdatedMs else fallbackUpdatedMs
+        if (bestAssetUpdated > updatedMs) updatedMs = bestAssetUpdated
+
+        val assetVerInfo = if (versionJsonAssetUrl.isNotBlank()) {
+            runCatching { fetchJsonNoStore(versionJsonAssetUrl, "application/json", timeoutMs) }
+                .getOrNull()?.let { parseVersionJsonObject(it) }
+        } else null
+
+        val finalVer = assetVerInfo?.version?.takeIf { it.isNotBlank() } ?: parsedVer
+        val finalBuild = maxOf(assetVerInfo?.build ?: 0, buildMatch)
+        val finalSha = assetVerInfo?.sha?.takeIf { it.isNotBlank() } ?: shaMatch
+        val finalUpdated = maxOf(assetVerInfo?.updatedAtMs ?: 0L, updatedMs)
+
         return RemoteUpdateCandidate(
-            version = parsedVer.ifBlank { BuildConfig.VERSION_NAME },
-            build = buildMatch,
-            apkUrl = matchedUrl.ifBlank { fallbackUrl },
-            apkName = matchedName.ifBlank { fallbackName },
-            releasePageUrl = json.optString("html_url", "")
+            version = finalVer,
+            build = finalBuild,
+            sha = finalSha,
+            updatedAtMs = finalUpdated,
+            apkUrl = matchedUrl.ifBlank { fallbackUrl }.ifBlank { assetVerInfo?.apkUrl.orEmpty() },
+            apkName = matchedName.ifBlank { fallbackName }.ifBlank { assetVerInfo?.apkName.orEmpty() },
+            releasePageUrl = json.optString("html_url", "").ifBlank { assetVerInfo?.releasePageUrl.orEmpty() }
         )
     }
 
-    fun checkForUpdates() {
+    fun checkForUpdates() = checkForUpdates(4500L)
+
+    fun checkForUpdates(timeoutMs: Long) {
         val localVer = BuildConfig.VERSION_NAME
         val localBuild = BuildConfig.VERSION_CODE
+        val localSha = BuildConfig.GIT_SHA
+        val localBuildTimeMs = BuildConfig.BUILD_TIME_MS
         _uiState.update {
             it.copy(
                 updateInfo = it.updateInfo.copy(
@@ -504,10 +601,11 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val resolved = withTimeoutOrNull(3000L) {
+            val perCallTimeout = (timeoutMs - 400L).coerceIn(2000L, 6000L).toInt()
+            val resolved = withTimeoutOrNull(timeoutMs) {
                 coroutineScope {
-                    val verJsonDef = async { fetchVersionJsonCandidate() }
-                    val releaseDef = async { fetchGitHubReleaseCandidate() }
+                    val verJsonDef = async { fetchVersionJsonCandidate(perCallTimeout) }
+                    val releaseDef = async { fetchGitHubReleaseCandidate(perCallTimeout) }
                     val verJson = verJsonDef.await()
                     val release = releaseDef.await()
                     if (verJson == null && release == null) {
@@ -520,18 +618,32 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
 
-                    val bestVer = when {
-                        verJson != null && release != null -> {
-                            if (isNewerVersion(release.version, verJson.version)) release.version else verJson.version
-                        }
-                        verJson != null -> verJson.version
-                        else -> release!!.version
-                    }
-                    val bestBuild = maxOf(verJson?.build ?: 0, release?.build ?: 0)
-                    val verIsNewer = bestVer.isNotBlank() && isNewerVersion(bestVer, localVer)
-                    val buildIsNewer = (bestBuild > localBuild) &&
-                        (bestVer.isBlank() || bestVer == localVer || verIsNewer)
-                    val isUpdate = verIsNewer || buildIsNewer
+                    val candidates = listOfNotNull(verJson, release)
+                    val primary = candidates.maxWithOrNull { a, b ->
+                        val vc = compareVersions(a.version.ifBlank { "0" }, b.version.ifBlank { "0" })
+                        if (vc != 0) vc
+                        else if (a.build != b.build) a.build.compareTo(b.build)
+                        else a.updatedAtMs.compareTo(b.updatedAtMs)
+                    }!!
+
+                    val bestVer = primary.version.ifBlank { localVer }
+                    val bestBuild = candidates.maxOf { it.build }
+                    val bestSha = primary.sha.ifBlank { candidates.firstNotNullOfOrNull { c -> c.sha.takeIf { it.isNotBlank() } }.orEmpty() }
+                    val bestUpdatedAtMs = candidates.maxOf { it.updatedAtMs }
+
+                    val verCmp = compareVersions(bestVer, localVer)
+                    val verIsNewer = verCmp > 0
+                    val notOlderVersion = verCmp >= 0
+                    val notOlderBuild = bestBuild <= 0 || bestBuild >= localBuild
+                    val buildIsNewer = notOlderVersion && bestBuild > localBuild
+                    val shaDiffers = notOlderVersion && notOlderBuild &&
+                        bestSha.length >= 7 && localSha.length >= 7 &&
+                        !bestSha.take(7).equals(localSha.take(7), ignoreCase = true)
+                    val builtAfterLocal = notOlderVersion && notOlderBuild &&
+                        (localSha.isBlank() || bestSha.isBlank()) &&
+                        bestUpdatedAtMs > 0L && localBuildTimeMs > 0L &&
+                        bestUpdatedAtMs > localBuildTimeMs + 180_000L
+                    val isUpdate = verIsNewer || buildIsNewer || shaDiffers || builtAfterLocal
 
                     if (!isUpdate) {
                         AppUpdateInfo(
@@ -544,8 +656,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                             latestBuild = localBuild
                         )
                     } else {
-                        val apkUrl = verJson?.apkUrl?.takeIf { it.isNotBlank() }
-                            ?: release?.apkUrl.orEmpty()
+                        val apkUrl = release?.apkUrl?.takeIf { it.isNotBlank() }
+                            ?: verJson?.apkUrl.orEmpty()
                         val apkName = release?.apkName?.takeIf { it.isNotBlank() }
                             ?: verJson?.apkName.orEmpty().ifBlank { "AreneRoyale-v$bestVer.apk" }
                         val pageUrl = release?.releasePageUrl?.takeIf { it.isNotBlank() }
@@ -558,7 +670,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                             available = true,
                             currentVersion = localVer,
                             currentBuild = localBuild,
-                            latestVersion = bestVer.ifBlank { localVer },
+                            latestVersion = bestVer,
                             latestBuild = bestBuild,
                             downloadUrl = apkUrl,
                             releasePageUrl = pageUrl,
@@ -594,7 +706,11 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val fileName = cur.apkFileName.ifBlank { "AreneRoyale-update.apk" }
+        val baseName = cur.apkFileName.ifBlank { "AreneRoyale-update.apk" }
+        val stem = baseName.substringBeforeLast('.', baseName)
+        val ext = baseName.substringAfterLast('.', "apk")
+        val buildTag = if (cur.latestBuild > 0) "-b${cur.latestBuild}" else "-v${cur.latestVersion.ifBlank { "new" }}"
+        val fileName = "$stem$buildTag.$ext"
         val outFile = File(dir, fileName)
 
         // If user just returned from Unknown Sources settings and the APK is already cached, install directly
@@ -713,16 +829,17 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun isNewerVersion(remote: String, local: String): Boolean {
-        val rParts = remote.split(".", "-", "_").mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
-        val lParts = local.split(".", "-", "_").mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
-        val maxLen = maxOf(rParts.size, lParts.size)
+    private fun compareVersions(a: String, b: String): Int {
+        val aParts = a.split(".", "-", "_").mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
+        val bParts = b.split(".", "-", "_").mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
+        if (aParts.isEmpty() && bParts.isEmpty()) return 0
+        val maxLen = maxOf(aParts.size, bParts.size)
         for (i in 0 until maxLen) {
-            val rv = rParts.getOrElse(i) { 0 }
-            val lv = lParts.getOrElse(i) { 0 }
-            if (rv != lv) return rv > lv
+            val av = aParts.getOrElse(i) { 0 }
+            val bv = bParts.getOrElse(i) { 0 }
+            if (av != bv) return av.compareTo(bv)
         }
-        return false
+        return 0
     }
 
     private fun launchMatchWithCfg(cfg: MatchConfig) {

@@ -9,11 +9,17 @@ android {
 
     defaultConfig {
         applicationId = "com.aistudio.areneroyale.kxmpzq"
+        val ciVersionCode = (findProperty("overrideVersionCode") as String?)?.toIntOrNull()
+        val ciVersionName = (findProperty("overrideVersionName") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+        val ciGitSha = (findProperty("overrideGitSha") as String?)?.trim().orEmpty()
+        val buildTimeMs = System.currentTimeMillis()
         minSdk = (findProperty("overrideMinSdk") as String?)?.toIntOrNull() ?: 24
         targetSdk = (findProperty("overrideTargetSdk") as String?)?.toIntOrNull() ?: 36
-        versionCode = 2
-        versionName = "8.3"
+        versionCode = ciVersionCode ?: 4
+        versionName = ciVersionName ?: "8.4"
         buildConfigField("String", "GITHUB_REPO", "\"Nianealiou/ar-ne-royal-claud\"")
+        buildConfigField("String", "GIT_SHA", "\"$ciGitSha\"")
+        buildConfigField("long", "BUILD_TIME_MS", "${buildTimeMs}L")
     }
 
     signingConfigs {

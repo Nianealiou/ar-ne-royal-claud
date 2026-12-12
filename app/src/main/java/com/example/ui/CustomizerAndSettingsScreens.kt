@@ -592,9 +592,10 @@ private fun SettingsVersionUpdateCard(
     onCheckUpdates: () -> Unit,
     onUpdateClick: () -> Unit
 ) {
+    val targetLabel = updateInfo.targetLabel()
     val (statusIcon, statusColor, statusLabel) = when (updateInfo.status) {
         UpdateCheckStatus.CHECKING -> Triple(Icons.Default.Refresh, AreneColors.CyanAccent, "Vérification des mises à jour…")
-        UpdateCheckStatus.UPDATE_AVAILABLE -> Triple(Icons.Default.SystemUpdate, AreneColors.GoldYellow, "Nouvelle version v${updateInfo.latestVersion} disponible")
+        UpdateCheckStatus.UPDATE_AVAILABLE -> Triple(Icons.Default.SystemUpdate, AreneColors.GoldYellow, "Nouvelle version $targetLabel disponible")
         UpdateCheckStatus.UP_TO_DATE -> Triple(Icons.Default.CheckCircle, Color(0xFF2EEA6C), "Vous êtes à jour · v$localVer")
         UpdateCheckStatus.OFFLINE -> Triple(Icons.Default.CloudOff, Color(0xFFFFB74D), "Hors ligne · v$localVer")
     }
@@ -632,8 +633,8 @@ private fun SettingsVersionUpdateCard(
         if (updateInfo.available) {
             val btnLabel = when {
                 updateInfo.downloading -> "Téléchargement ${(updateInfo.downloadProgress * 100).toInt()}%"
-                updateInfo.error != null -> "Réessayer MAJ v${updateInfo.latestVersion}"
-                else -> "Mettre à jour vers v${updateInfo.latestVersion}"
+                updateInfo.error != null -> "Réessayer MAJ $targetLabel"
+                else -> "Mettre à jour vers $targetLabel"
             }
             Button(
                 onClick = onUpdateClick,
