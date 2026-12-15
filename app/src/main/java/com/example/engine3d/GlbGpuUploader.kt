@@ -12,6 +12,8 @@ import java.nio.IntBuffer
 
 class GlbRendererHelper {
     var programId = 0
+    var currentGeneration = 0
+        private set
     private var uModelLoc = -1
     private var uViewProjLoc = -1
     private var uSkinnedLoc = -1
@@ -54,6 +56,7 @@ class GlbRendererHelper {
     )
 
     fun initProgram() {
+        currentGeneration++
         programId = GlesShaders.compileProgram(GlesShaders.MESH_VERT, GlesShaders.MESH_FRAG)
         uModelLoc = GLES30.glGetUniformLocation(programId, "uModel")
         uViewProjLoc = GLES30.glGetUniformLocation(programId, "uViewProj")
@@ -278,13 +281,14 @@ class GlbRendererHelper {
         GLES30.glUniform4fv(uBaseColorLoc, 1, rgba, 0)
         GLES30.glUniform3fv(uEmissiveLoc, 1, emissiveRgb, 0)
         if (doubleSided) GLES30.glDisable(GLES30.GL_CULL_FACE) else GLES30.glEnable(GLES30.GL_CULL_FACE)
-        mesh.draw()
+        mesh.draw(currentGeneration)
         GLES30.glEnable(GLES30.GL_CULL_FACE)
     }
 
     private fun ensureUploaded(prim: GlbPrimitive, mat: GlbMaterial) {
-        if (prim.gpuUploaded) return
-        prim.gpuUploaded = true
+        if (prim.uploadedGeneration == currentGeneration && prim.vaoId != 0) return
+        prim.uploadedGeneration = currentGeneration
+        prim.textureId = 0
 
         val ids = IntArray(3)
         GLES30.glGenVertexArrays(1, ids, 0)

@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,7 @@ import com.example.R
 import com.example.data.GameCatalog
 import com.example.data.HudUiState
 import com.example.data.LeaderboardRowUi
+import com.example.data.MidMatchLeavePrompt
 import com.example.data.SettingsState
 import com.example.data.TeamScoreUi
 import com.example.game.PlayerInputState
@@ -64,10 +66,15 @@ fun HudOverlay(
     hud: HudUiState,
     settings: SettingsState,
     input: PlayerInputState,
+    leavePausePrompt: MidMatchLeavePrompt = MidMatchLeavePrompt(),
+    onConfirmLeaveContinue: (Boolean) -> Unit = {},
+    onQuitMatch: () -> Unit = {},
     onPause: () -> Unit,
     onToggleCamera: () -> Unit
 ) {
-    BackHandler { onPause() }
+    BackHandler {
+        if (!leavePausePrompt.active) onPause()
+    }
 
     var joyCenter by remember { mutableStateOf<Offset?>(null) }
     var joyKnob by remember { mutableStateOf(Offset.Zero) }
@@ -528,7 +535,7 @@ fun HudOverlay(
         }
 
         // Plane / Drop action prompt
-        if (hud.mode == "plane" || hud.mode == "drop") {
+        if (hud.mode == "plane") {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -544,7 +551,37 @@ fun HudOverlay(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (hud.mode == "plane") "SAUTER DU CARGO" else "OUVRIR PARACHUTE",
+                    text = "SAUTER DU CARGO",
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 15.sp,
+                    color = AreneColors.DeepViolet
+                )
+            }
+        } else if (hud.mode == "drop") {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = if (compactH) 120.dp else 138.dp)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(SlantedButtonShape(0.10f))
+                    .background(AreneColors.CyanAccent)
+                    .border(2.dp, Color.White, SlantedButtonShape(0.10f))
+                    .clickable { input.parachuteEdge = true }
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .testTag("hud_parachute_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_hud_parachute),
+                    contentDescription = "Ouvrir le parachute",
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "OUVRIR PARACHUTE",
                     fontFamily = BarlowDisplayFont,
                     fontWeight = FontWeight.Black,
                     fontStyle = FontStyle.Italic,
@@ -740,7 +777,7 @@ fun HudOverlay(
             )
             BarMeter(
                 value = hud.hp,
-                maxVal = 100f,
+                maxVal = hud.maxHp.coerceAtLeast(100f),
                 brush = Brush.horizontalGradient(listOf(AreneColors.HealthGreen, AreneColors.HealthLime))
             )
 
@@ -929,16 +966,18 @@ fun HudOverlay(
                 modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row1Y.dp).testTag("hud_aim_button")
             ) { input.adsToggleEdge = true }
 
-            // Sprint
-            val sprintOn = input.sprintToggle || hud.isSprinting
-            TapActionButton(
+            // Sprint (Hold button to sprint, release to return to walk)
+            val sprintOn = input.sprintHeld || hud.isSprinting
+            HoldActionButton(
                 drawableRes = R.drawable.ic_hud_sprint,
-                desc = "Sprinter",
+                desc = "Maintenir pour sprinter",
                 sizeDp = smSz,
                 bg = if (sprintOn) Color(0xEE32A8E8) else Color(0xAA247EAE),
                 borderColor = if (sprintOn) AreneColors.GoldYellow else Color.White.copy(alpha = 0.5f),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row2Y.dp).testTag("hud_sprint_button")
-            ) { input.sprintToggle = !input.sprintToggle }
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row2Y.dp).testTag("hud_sprint_button"),
+                onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
+                onPressChanged = { pressed -> input.sprintHeld = pressed }
+            )
 
             // Jump / Parachute / Jetpack (1st tap = normal jump, 2nd air tap/hold = Jetpack + drag to aim)
             val jumpDrawable = when {
@@ -1061,6 +1100,151 @@ fun HudOverlay(
                             fontSize = 14.sp,
                             color = Color.White.copy(alpha = 0.8f)
                         )
+                    }
+                }
+            }
+        }
+
+        // Mid-match LAN departure / host disconnection pause prompt -> Confirm Bot replacement or Quit
+        if (leavePausePrompt.active) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xB8080518))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                ev.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                    .safeDrawingPadding()
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 280.dp, max = 440.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AreneColors.DeepViolet.copy(alpha = 0.96f))
+                        .border(
+                            2.dp,
+                            if (leavePausePrompt.isHostDisconnected) Color(0xFFFF6B6B) else AreneColors.GoldYellow,
+                            RoundedCornerShape(16.dp)
+                        )
+                        .padding(horizontal = 20.dp, vertical = 18.dp)
+                        .testTag("hud_leave_pause_dialog"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = if (leavePausePrompt.isHostDisconnected) "⚠ HÔTE DÉCONNECTÉ" else "⚠ JOUEUR PARTI",
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 22.sp,
+                        color = if (leavePausePrompt.isHostDisconnected) Color(0xFFFF7A7A) else AreneColors.GoldYellow
+                    )
+                    Text(
+                        text = if (leavePausePrompt.isHostDisconnected) {
+                            "${leavePausePrompt.departedName} a quitté la partie. Voulez-vous continuer la manche en local avec des bots à la place ?"
+                        } else {
+                            "${leavePausePrompt.departedName} a quitté la partie. Partie en pause : continuer avec un bot à sa place ?"
+                        },
+                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.92f),
+                        textAlign = TextAlign.Center
+                    )
+                    if (!leavePausePrompt.isHostDisconnected && leavePausePrompt.totalRemainingHumans > 1) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AreneColors.CardViolet)
+                                .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "Prêts à reprendre : ${leavePausePrompt.readyCount} / ${leavePausePrompt.totalRemainingHumans}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AreneColors.CyanAccent
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { onConfirmLeaveContinue(false) },
+                            enabled = !leavePausePrompt.localConfirmed,
+                            shape = SlantedButtonShape(0.06f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AreneColors.HealthGreen,
+                                contentColor = Color(0xFF0A1F0E),
+                                disabledContainerColor = Color(0x662EEA6C),
+                                disabledContentColor = Color.White.copy(alpha = 0.78f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("hud_leave_continue_button")
+                        ) {
+                            Text(
+                                text = if (leavePausePrompt.localConfirmed) "⏳ EN ATTENTE…" else "▶ CONTINUER (BOT)",
+                                fontFamily = BarlowDisplayFont,
+                                fontWeight = FontWeight.Black,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                        }
+                        Button(
+                            onClick = onQuitMatch,
+                            shape = SlantedButtonShape(0.06f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AreneColors.MagentaHot,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .weight(0.68f)
+                                .height(48.dp)
+                                .testTag("hud_leave_quit_button")
+                        ) {
+                            Text(
+                                text = "✕ QUITTER",
+                                fontFamily = BarlowDisplayFont,
+                                fontWeight = FontWeight.Black,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (leavePausePrompt.canForceResume) {
+                        Button(
+                            onClick = { onConfirmLeaveContinue(true) },
+                            shape = SlantedButtonShape(0.06f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AreneColors.GoldYellow,
+                                contentColor = Color(0xFF1A0B4A)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("hud_leave_force_resume_button")
+                        ) {
+                            Text(
+                                text = "▶ REPRENDRE MAINTENANT",
+                                fontFamily = BarlowDisplayFont,
+                                fontWeight = FontWeight.Black,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 13.sp
+                            )
+                        }
                     }
                 }
             }
@@ -1329,6 +1513,7 @@ private fun HoldActionButton(
     desc: String,
     sizeDp: Float,
     bg: Color,
+    borderColor: Color = Color.White.copy(alpha = 0.6f),
     modifier: Modifier = Modifier,
     onDragDelta: ((Offset) -> Unit)? = null,
     onPressChanged: (Boolean) -> Unit
@@ -1343,7 +1528,7 @@ private fun HoldActionButton(
             .size(sizeDp.dp.coerceAtLeast(48.dp))
             .clip(CircleShape)
             .background(bg)
-            .border(2.dp, Color.White.copy(alpha = 0.6f), CircleShape)
+            .border(2.dp, borderColor, CircleShape)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

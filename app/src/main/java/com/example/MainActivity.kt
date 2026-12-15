@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
                             onRandomizeLook = viewModel::randomizeLook,
                             onResetLook = viewModel::resetLook,
                             onOrbitCharacter = { d -> viewModel.simulation.lobbyOrbitYaw += d },
+                            onUpdateShowcaseView = viewModel::updateLobbyShowcaseView,
                             onHostStart = viewModel::startLanHost,
                             onClientBrowse = viewModel::startLanClientBrowse,
                             onConnectCode = viewModel::connectLanCode,
@@ -143,6 +144,9 @@ class MainActivity : ComponentActivity() {
                             hud = ui.hud,
                             settings = ui.settings,
                             input = viewModel.simulation.input,
+                            leavePausePrompt = ui.leavePausePrompt,
+                            onConfirmLeaveContinue = viewModel::confirmLeavePauseContinue,
+                            onQuitMatch = viewModel::returnToLobbyFromMatch,
                             onPause = viewModel::togglePause,
                             onToggleCamera = viewModel::toggleThirdPerson
                         )
@@ -150,7 +154,10 @@ class MainActivity : ComponentActivity() {
                             ResultsScreen(
                                 result = res,
                                 profile = ui.profile,
+                                lanState = lan,
                                 onReplay = viewModel::onPlayOrResumeClicked,
+                                onLanRematchVote = viewModel::proposeOrVoteLanRematch,
+                                onLanForceRematch = viewModel::forceLaunchLanRematch,
                                 onLobby = viewModel::returnToLobbyFromMatch
                             )
                         }

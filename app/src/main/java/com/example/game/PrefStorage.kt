@@ -1,11 +1,13 @@
 package com.example.game
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.provider.Settings
 import com.example.data.*
 import org.json.JSONArray
 import org.json.JSONObject
 
-class PrefStorage(context: Context) {
+class PrefStorage(private val context: Context) {
     private val prefs = context.getSharedPreferences("arene_royale_prefs", Context.MODE_PRIVATE)
 
     data class LoadedAll(
@@ -16,11 +18,27 @@ class PrefStorage(context: Context) {
         val matchCfg: MatchConfig
     )
 
+    @SuppressLint("HardwareIds")
     fun getOrCreateClientId(): String {
+        val deviceId = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull().orEmpty()
+        val storedDevice = prefs.getString("lan_android_id", null)
         val existing = prefs.getString("lan_client_id", null)
-        if (!existing.isNullOrBlank()) return existing
+        val sameDevice = deviceId.isBlank() || storedDevice == deviceId
+        if (!existing.isNullOrBlank() && sameDevice) {
+            if (storedDevice.isNullOrBlank() && deviceId.isNotBlank()) {
+                prefs.edit().putString("lan_android_id", deviceId).apply()
+            }
+            return existing
+        }
         val created = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
-        prefs.edit().putString("lan_client_id", created).apply()
+        prefs.edit()
+            .putString("lan_client_id", created)
+            .apply {
+                if (deviceId.isNotBlank()) putString("lan_android_id", deviceId)
+            }
+            .apply()
         return created
     }
 
@@ -81,6 +99,11 @@ class PrefStorage(context: Context) {
                 val safeStartW = if (rawStartW < 0) -1 else rawStartW.coerceIn(0, GameCatalog.WEAPON_STATS.lastIndex)
                 val rawMeleeW = it.optInt("kn", 14)
                 val safeMeleeW = if (rawMeleeW < 0) -1 else rawMeleeW.coerceIn(0, GameCatalog.WEAPON_STATS.lastIndex)
+                val xwArr = it.optJSONArray("xw")
+                val extraW = (0..2).map { idx ->
+                    val raw = xwArr?.optInt(idx, -1) ?: -1
+                    if (raw < 0) -1 else raw.coerceIn(0, GameCatalog.WEAPON_STATS.lastIndex)
+                }
                 GameCatalog.sanitizeLoadoutForLevel(
                     LoadoutConfig(
                         color = it.optInt("col", GameCatalog.CLOTH_COLORS[0]),
@@ -91,7 +114,8 @@ class PrefStorage(context: Context) {
                         charIndex = it.optInt("ch", 0).coerceIn(0, GameCatalog.CHAR_MODELS.lastIndex),
                         look = lk,
                         dualPistol = it.optBoolean("dual", false),
-                        nades = nades
+                        nades = nades,
+                        extraWeapons = extraW
                     ),
                     pf.level
                 )
@@ -105,7 +129,7 @@ class PrefStorage(context: Context) {
                 val livesVal = it.optInt("LIVES", 1)
                 MatchConfig(
                     mapIndex = it.optInt("sel", 0).coerceIn(0, GameCatalog.MAPS.lastIndex),
-                    totalPlayers = it.optInt("N", 6).coerceIn(2, 9),
+                    totalPlayers = it.optInt("N", 6).coerceIn(2, 12),
                     teamMode = it.optInt("MODE", 0),
                     lives = livesVal,
                     timeLimitSec = it.optInt("TLIM", 0),
@@ -146,6 +170,7 @@ class PrefStorage(context: Context) {
                 put("kn", cfg.meleeWeapon); put("tp", cfg.thirdPerson); put("ch", cfg.charIndex)
                 put("dual", cfg.dualPistol)
                 put("nades", JSONArray(cfg.nades))
+                put("xw", JSONArray(cfg.extraWeapons))
                 put("look", JSONObject().apply {
                     cfg.look.top?.let { put("top", it) }
                     cfg.look.bottom?.let { put("bottom", it) }

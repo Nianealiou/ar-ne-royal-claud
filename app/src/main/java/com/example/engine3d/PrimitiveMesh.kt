@@ -17,9 +17,11 @@ class SimpleMesh(
     var vao = 0
     var vbo = 0
     var ibo = 0
+    var uploadedGeneration = 0
 
-    fun ensureUploaded() {
-        if (vao != 0) return
+    fun ensureUploaded(generation: Int = 1) {
+        if (vao != 0 && uploadedGeneration == generation) return
+        uploadedGeneration = generation
         val ids = IntArray(3)
         GLES30.glGenVertexArrays(1, ids, 0)
         GLES30.glGenBuffers(2, ids, 1)
@@ -67,8 +69,8 @@ class SimpleMesh(
         GLES30.glBindVertexArray(0)
     }
 
-    fun draw() {
-        ensureUploaded()
+    fun draw(generation: Int = 1) {
+        ensureUploaded(generation)
         GLES30.glBindVertexArray(vao)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, indices.size, GLES30.GL_UNSIGNED_INT, 0)
         GLES30.glBindVertexArray(0)

@@ -29,7 +29,7 @@ class GlbPrimitive(
     var vboId: Int = 0
     var iboId: Int = 0
     var textureId: Int = 0
-    var gpuUploaded: Boolean = false
+    var uploadedGeneration: Int = 0
 }
 
 class GlbMesh(

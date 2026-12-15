@@ -15,10 +15,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -702,6 +704,7 @@ fun LobbyScreen(
                 slotIdx = slotIdx,
                 profileLevel = profile.level,
                 loadout = loadout,
+                customStartWeapons = matchCfg.customStartWeapons,
                 onUpdateLoadout = onUpdateLoadout,
                 onDismiss = { inspectSlotIdx = null }
             )
@@ -783,16 +786,13 @@ fun LobbyInventoryDock(
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             (0..4).forEach { slotIdx ->
-                val st = when (slotIdx) {
-                    0 -> meleeStat
-                    1 -> primaryStat
-                    else -> null
-                }
+                val st = GameCatalog.WEAPON_STATS.getOrNull(loadout.weaponForSlot(slotIdx))
                 val subLabel = when {
                     slotIdx == 0 && st != null -> "CàC"
                     slotIdx == 1 && st != null -> if (loadout.dualPistol && st.cat == "Pistolet") "Double" else st.cat
+                    st != null -> st.cat
                     slotIdx <= 1 -> "Vide"
-                    else -> "Terrain"
+                    else -> "Case ${slotIdx + 1}"
                 }
                 LobbyWeaponSlotTile(
                     slotIdx = slotIdx,
@@ -885,28 +885,31 @@ private fun LobbyWeaponSlotTile(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun LobbySlotWeaponDialog(
     slotIdx: Int,
     profileLevel: Int,
     loadout: LoadoutConfig,
+    customStartWeapons: Boolean = true,
     onUpdateLoadout: ((LoadoutConfig) -> LoadoutConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
     val isMeleeSlot = slotIdx == 0
-    val isPrimarySlot = slotIdx == 1
-    val equippedId = when {
-        isMeleeSlot -> loadout.meleeWeapon
-        isPrimarySlot -> loadout.startWeapon
-        else -> -1
-    }
+    val equippedId = loadout.weaponForSlot(slotIdx)
     val equippedWeapon = GameCatalog.WEAPON_STATS.getOrNull(equippedId)
     var selectedCat by remember(slotIdx) {
         mutableStateOf(
             if (isMeleeSlot) "Couteau"
             else equippedWeapon?.cat?.takeIf { it != "Couteau" } ?: "Fusil"
         )
+    }
+    var detailWeapon by remember { mutableStateOf<WeaponStat?>(null) }
+
+    detailWeapon?.let { w ->
+        WeaponDetailDialog(weapon = w, profileLevel = profileLevel) {
+            detailWeapon = null
+        }
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -930,7 +933,7 @@ fun LobbySlotWeaponDialog(
                     text = when (slotIdx) {
                         0 -> "EMPLACEMENT 1 · CORPS À CORPS"
                         1 -> "EMPLACEMENT 2 · ARME PRINCIPALE"
-                        else -> "EMPLACEMENT ${slotIdx + 1} · ARÈNE"
+                        else -> "EMPLACEMENT ${slotIdx + 1} · ARME PERSO"
                     },
                     fontFamily = BarlowDisplayFont,
                     fontWeight = FontWeight.Black,
@@ -946,50 +949,75 @@ fun LobbySlotWeaponDialog(
                 )
             }
 
-            if (slotIdx >= 2) {
-                Text(
-                    text = "Cet emplacement est réservé aux armes trouvées dans les coffres ou au sol pendant la partie. Tu disposes au total de 5 emplacements en combat.",
-                    fontSize = 13.sp,
-                    color = Color.White
-                )
-            } else {
-                // Active Weapon Details + Unequip
-                if (equippedWeapon != null) {
-                    val (desc, tip) = GameCatalog.weaponInfo(equippedWeapon)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(AreneColors.CardViolet.copy(alpha = 0.9f))
-                            .border(1.5.dp, Color(equippedWeapon.rarityColorHex), RoundedCornerShape(10.dp))
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+            if (!customStartWeapons && slotIdx >= 1) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x33FFB74D))
+                        .border(1.dp, Color(0xFFFFB74D).copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Option « Armes départ : Base » active — activez « Personnalisées » dans Modes pour emporter ces 5 emplacements dès le départ.",
+                        fontSize = 11.sp,
+                        color = Color(0xFFFFE0A3)
+                    )
+                }
+            }
+
+            // Active Weapon Details + Unequip
+            if (equippedWeapon != null) {
+                val (desc, tip) = GameCatalog.weaponInfo(equippedWeapon)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AreneColors.CardViolet.copy(alpha = 0.9f))
+                        .border(1.5.dp, Color(equippedWeapon.rarityColorHex), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = equippedWeapon.name,
-                                    fontFamily = BarlowDisplayFont,
-                                    fontWeight = FontWeight.Black,
-                                    fontStyle = FontStyle.Italic,
-                                    fontSize = 18.sp,
-                                    color = Color(equippedWeapon.rarityColorHex)
-                                )
-                                Text(
-                                    text = "${equippedWeapon.cat} · Dégâts ${equippedWeapon.dmg.toInt()} · Chargeur ${if (equippedWeapon.mag > 0) equippedWeapon.mag else "∞"}",
-                                    fontSize = 11.sp,
-                                    color = AreneColors.CyanAccent
-                                )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = equippedWeapon.name,
+                                fontFamily = BarlowDisplayFont,
+                                fontWeight = FontWeight.Black,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 18.sp,
+                                color = Color(equippedWeapon.rarityColorHex)
+                            )
+                            Text(
+                                text = "${equippedWeapon.cat} · Dégâts ${equippedWeapon.dmg.toInt()} · Chargeur ${if (equippedWeapon.mag > 0) equippedWeapon.mag else "∞"}",
+                                fontSize = 11.sp,
+                                color = AreneColors.CyanAccent
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = { detailWeapon = equippedWeapon },
+                                modifier = Modifier.defaultMinSize(minHeight = 40.dp).testTag("slot_detail_button")
+                            ) {
+                                Text("Infos", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AreneColors.CyanAccent)
                             }
                             OutlinedButton(
                                 onClick = {
                                     onUpdateLoadout { ld ->
-                                        if (isMeleeSlot) ld.copy(meleeWeapon = -1)
-                                        else ld.copy(startWeapon = -1, dualPistol = false)
+                                        when {
+                                            isMeleeSlot -> ld.copy(meleeWeapon = -1)
+                                            slotIdx == 1 -> ld.copy(startWeapon = -1, dualPistol = false)
+                                            else -> {
+                                                val nextExtra = ld.extraWeapons.toMutableList()
+                                                while (nextExtra.size < 3) nextExtra.add(-1)
+                                                nextExtra[slotIdx - 2] = -1
+                                                ld.copy(extraWeapons = nextExtra)
+                                            }
+                                        }
                                     }
                                 },
                                 modifier = Modifier.defaultMinSize(minHeight = 40.dp).testTag("slot_unequip_button")
@@ -997,115 +1025,136 @@ fun LobbySlotWeaponDialog(
                                 Text("Déséquiper", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF7A7A))
                             }
                         }
-                        Text(text = desc, fontSize = 12.sp, color = Color.White)
-                        Text(text = "Astuce : $tip", fontSize = 11.sp, color = AreneColors.GoldYellow)
                     }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.06f))
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            text = "Emplacement vide : choisis une arme débloquée ci-dessous pour l'équiper.",
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.8f)
-                        )
-                    }
+                    Text(text = desc, fontSize = 12.sp, color = Color.White)
+                    Text(text = "Astuce : $tip", fontSize = 11.sp, color = AreneColors.GoldYellow)
                 }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = "Emplacement vide : choisis une arme débloquée ci-dessous (appui long sur une arme pour tout savoir).",
+                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.8f)
+                    )
+                }
+            }
 
-                if (isPrimarySlot) {
-                    val gunCats = GameCatalog.CATEGORIES.filter { it != "Couteau" }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        gunCats.forEach { cat ->
-                            val on = selectedCat == cat
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (on) AreneColors.GoldYellow else AreneColors.CardViolet)
-                                    .clickable { selectedCat = cat }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = cat,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (on) Color(0xFF1A0B4A) else Color.White
-                                )
-                            }
-                        }
-                    }
-                }
-
-                val listWeapons = GameCatalog.WEAPON_STATS.filter {
-                    if (isMeleeSlot) it.isMelee else it.cat == selectedCat && !it.isMelee
-                }
+            if (!isMeleeSlot) {
+                val gunCats = GameCatalog.CATEGORIES.filter { it != "Couteau" }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listWeapons.forEach { w ->
-                        val unlocked = GameCatalog.isWeaponUnlocked(w.id, profileLevel)
-                        val reqLv = GameCatalog.weaponUnlockLevel(w.id)
-                        val isEquipped = equippedId == w.id
-                        Column(
+                    gunCats.forEach { cat ->
+                        val on = selectedCat == cat
+                        Box(
                             modifier = Modifier
-                                .width(136.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    when {
-                                        isEquipped -> AreneColors.GoldYellow
-                                        unlocked -> AreneColors.CardViolet
-                                        else -> Color(0x66140A30)
-                                    }
-                                )
-                                .border(
-                                    1.5.dp,
-                                    if (unlocked) Color(w.rarityColorHex) else Color.White.copy(alpha = 0.2f),
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .clickable(enabled = unlocked) {
-                                    onUpdateLoadout { ld ->
-                                        if (isMeleeSlot) ld.copy(meleeWeapon = w.id)
-                                        else ld.copy(
-                                            startWeapon = w.id,
-                                            dualPistol = ld.dualPistol && w.cat == "Pistolet"
-                                        )
-                                    }
-                                }
-                                .padding(8.dp)
-                                .testTag("lobby_equip_w_${w.id}")
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (on) AreneColors.GoldYellow else AreneColors.CardViolet)
+                                .clickable { selectedCat = cat }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = w.name,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = if (isEquipped) Color(0xFF1A0B4A) else if (unlocked) Color.White else Color.White.copy(alpha = 0.55f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (!unlocked) {
-                                    Icon(Icons.Default.Lock, contentDescription = "Verrouillé", tint = AreneColors.GoldYellow, modifier = Modifier.size(13.dp))
-                                }
-                            }
                             Text(
-                                text = if (unlocked) "DMG ${w.dmg.toInt()} · ${if (isEquipped) "Équipée" else "Équiper"}" else "Niv. $reqLv requis · DMG ${w.dmg.toInt()}",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isEquipped) Color(0xFF1A0B4A) else if (unlocked) AreneColors.CyanAccent else Color(0xFFFFB74D)
+                                text = cat,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (on) Color(0xFF1A0B4A) else Color.White
                             )
                         }
+                    }
+                }
+            }
+
+            Text(
+                text = "Appui simple = équiper · Appui long = fiche complète de l'arme",
+                fontSize = 10.sp,
+                color = AreneColors.CyanAccent.copy(alpha = 0.85f)
+            )
+
+            val listWeapons = GameCatalog.WEAPON_STATS.filter {
+                if (isMeleeSlot) it.isMelee else it.cat == selectedCat && !it.isMelee
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listWeapons.forEach { w ->
+                    val unlocked = GameCatalog.isWeaponUnlocked(w.id, profileLevel)
+                    val reqLv = GameCatalog.weaponUnlockLevel(w.id)
+                    val isEquipped = equippedId == w.id
+                    Column(
+                        modifier = Modifier
+                            .width(136.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                when {
+                                    isEquipped -> AreneColors.GoldYellow
+                                    unlocked -> AreneColors.CardViolet
+                                    else -> Color(0x66140A30)
+                                }
+                            )
+                            .border(
+                                1.5.dp,
+                                if (unlocked) Color(w.rarityColorHex) else Color.White.copy(alpha = 0.2f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .combinedClickable(
+                                onClick = {
+                                    if (unlocked) {
+                                        onUpdateLoadout { ld ->
+                                            when {
+                                                isMeleeSlot -> ld.copy(meleeWeapon = w.id)
+                                                slotIdx == 1 -> ld.copy(
+                                                    startWeapon = w.id,
+                                                    dualPistol = ld.dualPistol && w.cat == "Pistolet"
+                                                )
+                                                else -> {
+                                                    val nextExtra = ld.extraWeapons.toMutableList()
+                                                    while (nextExtra.size < 3) nextExtra.add(-1)
+                                                    nextExtra[slotIdx - 2] = w.id
+                                                    ld.copy(extraWeapons = nextExtra)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        detailWeapon = w
+                                    }
+                                },
+                                onLongClick = { detailWeapon = w }
+                            )
+                            .padding(8.dp)
+                            .testTag("lobby_equip_w_${w.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = w.name,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                color = if (isEquipped) Color(0xFF1A0B4A) else if (unlocked) Color.White else Color.White.copy(alpha = 0.55f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!unlocked) {
+                                Icon(Icons.Default.Lock, contentDescription = "Verrouillé", tint = AreneColors.GoldYellow, modifier = Modifier.size(13.dp))
+                            }
+                        }
+                        Text(
+                            text = if (unlocked) "DMG ${w.dmg.toInt()} · ${if (isEquipped) "Équipée" else "Équiper"}" else "Niv. $reqLv requis · DMG ${w.dmg.toInt()}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isEquipped) Color(0xFF1A0B4A) else if (unlocked) AreneColors.CyanAccent else Color(0xFFFFB74D)
+                        )
                     }
                 }
             }
@@ -1288,9 +1337,9 @@ private fun TutorialModalDialog(
                 captureRes = R.drawable.img_tut_move,
                 captureDesc = "Capture des commandes de déplacement, sprint, jetpack et jauges",
                 bullets = "• Joystick gauche : avancer/pivoter.\n" +
-                    "• Sprint (à droite) : vitesse accrue.\n" +
-                    "• Saut : 1er appui = saut normal · 2e appui en l'air = Jetpack !",
-                gaugesHint = "Jauges : Bleu = Bouclier · Vert = PV · Fines barres = Carburant Jetpack & Endurance (ne baisse qu'en sprint ou esquive)."
+                    "• Sprint (à droite) : maintenez le bouton enfoncé pour sprinter ; relâchez pour marcher.\n" +
+                    "• Saut : 1er appui = saut normal · 2e appui en l'air = Jetpack · En chute : bouton Parachute !",
+                gaugesHint = "Jauges : Bleu = Bouclier · Vert = PV (régénération auto après 5 s hors combat) · Fines barres = Jetpack & Endurance."
             ),
             TutorialPageData(
                 title = "VISÉE VERROUILLÉE & ESQUIVE",

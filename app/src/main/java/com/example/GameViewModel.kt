@@ -56,7 +56,8 @@ data class MainUiState(
         status = UpdateCheckStatus.CHECKING,
         currentVersion = BuildConfig.VERSION_NAME,
         currentBuild = BuildConfig.VERSION_CODE
-    )
+    ),
+    val leavePausePrompt: MidMatchLeavePrompt = MidMatchLeavePrompt()
 )
 
 class GameViewModel(app: Application) : AndroidViewModel(app) {
@@ -115,10 +116,27 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                         profile = pf,
                         loadout = safeLoadout,
                         endResult = res,
-                        isPaused = false
+                        isPaused = false,
+                        leavePausePrompt = MidMatchLeavePrompt()
                     )
                 }
                 persist()
+            }
+        }
+
+        simulation.onLeavePausePromptChanged = { prompt ->
+            viewModelScope.launch {
+                _uiState.update { cur ->
+                    if (prompt.active && cur.screen != AppScreen.RESULTS) {
+                        cur.copy(
+                            leavePausePrompt = prompt,
+                            screen = AppScreen.IN_GAME,
+                            isPaused = false
+                        )
+                    } else {
+                        cur.copy(leavePausePrompt = prompt)
+                    }
+                }
             }
         }
 
@@ -132,10 +150,10 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             simulation.handleLanNetworkPacket(senderSlot, msg)
         }
 
-        lanManager.onConnectionLostInMatch = {
+        lanManager.onConnectionLostInMatch = { _ ->
             viewModelScope.launch {
-                if (!simulation.isEnding) {
-                    simulation.toast("Connexion perdue avec l'hôte", 3.0f)
+                if (!simulation.isEnding && simulation.isRunning) {
+                    simulation.triggerHostDisconnectedPause()
                 }
             }
         }
@@ -206,13 +224,21 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 simulation.isLobbyPreview = true
             }
         }
-        simulation.lobbyOffsetRight = if (screen == AppScreen.CUSTOMIZER || screen == AppScreen.LAN) 0.28f else 0f
+        simulation.lobbyOffsetRight = if (screen == AppScreen.CUSTOMIZER || screen == AppScreen.LAN) 0.24f else 0f
+        if (screen != AppScreen.LAN) {
+            simulation.lobbyOrbitZoom = 3.8f
+        }
         if (screen == AppScreen.LAN) {
             val st = _uiState.value
             lanManager.bindLocalIdentity(clientId, st.profile, st.loadout)
             lanManager.setMenu(clientId)
         }
         _uiState.update { it.copy(screen = screen) }
+    }
+
+    fun updateLobbyShowcaseView(offsetRight: Float, orbitZoom: Float) {
+        simulation.lobbyOffsetRight = offsetRight
+        simulation.lobbyOrbitZoom = orbitZoom.coerceIn(2.6f, 6.2f)
     }
 
     fun handleBackPressed(): Boolean {
@@ -862,11 +888,12 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             simulation.startMatch(cfg, safeLoadout, st.settings, st.profile) { prog, msg ->
                 _uiState.update { it.copy(loadingProgress = prog, loadingText = msg) }
             }
+            val ready = renderer.loadedMapModel != null && simulation.world != null && simulation.getLocalPlayer() != null && simulation.isRunning
             val hud = simulation.buildHudState()
             _uiState.update {
                 it.copy(
                     screen = AppScreen.IN_GAME,
-                    loadingOverlayVisible = false,
+                    loadingOverlayVisible = !ready,
                     isPaused = false,
                     hud = hud
                 )
@@ -886,7 +913,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                     charIndex = me.charIndex,
                     look = me.look,
                     dualPistol = me.dualPistol,
-                    nades = me.nades
+                    nades = me.nades,
+                    extraWeapons = me.extraWeapons
                 ),
                 st.profile.level
             )
@@ -906,11 +934,12 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             simulation.startLanMatch(payload, st.settings, st.profile) { prog, msg ->
                 _uiState.update { it.copy(loadingProgress = prog, loadingText = msg) }
             }
+            val ready = renderer.loadedMapModel != null && simulation.world != null && simulation.getLocalPlayer() != null && simulation.isRunning
             val hud = simulation.buildHudState()
             _uiState.update {
                 it.copy(
                     screen = AppScreen.IN_GAME,
-                    loadingOverlayVisible = false,
+                    loadingOverlayVisible = !ready,
                     isPaused = false,
                     hud = hud
                 )
@@ -958,8 +987,25 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         lanManager.launchHostedMatch()
     }
 
+    fun proposeOrVoteLanRematch(accept: Boolean) {
+        lanManager.proposeOrVoteRematch(accept)
+    }
+
+    fun forceLaunchLanRematch() {
+        lanManager.forceLaunchRematch()
+    }
+
+    fun confirmLeavePauseContinue(forceResume: Boolean = false) {
+        val wasHostLost = _uiState.value.leavePausePrompt.isHostDisconnected
+        simulation.confirmContinueAfterPlayerLeave(forceResume)
+        if (wasHostLost) {
+            lanManager.stopAll(sendLeave = false)
+        }
+    }
+
     fun togglePause() {
         if (!simulation.isRunning) return
+        if (_uiState.value.leavePausePrompt.active) return
         val nextPause = !simulation.isPaused
         simulation.isPaused = nextPause
         val latestHud = if (nextPause) simulation.buildHudState() else _uiState.value.hud
@@ -977,6 +1023,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         simulation.isPaused = false
         simulation.isLobbyPreview = true
         simulation.lobbyOffsetRight = 0f
+        simulation.lobbyOrbitZoom = 3.8f
         simulation.isLanMatch = false
         simulation.isLanHost = false
         audio.setJetLoop(false)
@@ -987,7 +1034,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 screen = AppScreen.LOBBY,
                 isPaused = false,
-                endResult = null
+                endResult = null,
+                leavePausePrompt = MidMatchLeavePrompt()
             )
         }
     }

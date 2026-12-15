@@ -163,6 +163,19 @@ data class ProfileState(
     fun xpForNext(): Int = 100 + level * 50
 }
 
+data class LevelStats(
+    val level: Int,
+    val maxHp: Float,
+    val damageMult: Float,
+    val damageReduction: Float,
+    val walkSpeed: Float,
+    val sprintSpeed: Float,
+    val maxStamina: Float,
+    val staminaRegen: Float,
+    val dodgeSpeed: Float,
+    val dodgeCostMult: Float
+)
+
 data class LoadoutConfig(
     val color: Int = 0x2F6FD5,
     val hatColor: Int = 0x2D3438,
@@ -172,8 +185,16 @@ data class LoadoutConfig(
     val charIndex: Int = 0,
     val look: LookConfig = LookConfig(),
     val dualPistol: Boolean = false,
-    val nades: List<Int> = listOf(1, 1, 1)
-)
+    val nades: List<Int> = listOf(1, 1, 1),
+    val extraWeapons: List<Int> = listOf(-1, -1, -1)
+) {
+    fun weaponForSlot(slotIdx: Int): Int = when (slotIdx) {
+        0 -> meleeWeapon
+        1 -> startWeapon
+        in 2..4 -> extraWeapons.getOrElse(slotIdx - 2) { -1 }
+        else -> -1
+    }
+}
 
 data class MatchConfig(
     val mapIndex: Int = 0,
@@ -249,6 +270,7 @@ data class LeaderboardRowUi(
 
 data class HudUiState(
     val hp: Float = 100f,
+    val maxHp: Float = 100f,
     val shield: Float = 0f,
     val aliveCount: Int = 0,
     val kills: Int = 0,
@@ -328,7 +350,19 @@ data class EndMatchResult(
     val leveledUp: Boolean,
     val newLevel: Int,
     val isRespawnMode: Boolean,
-    val leaderboard: List<LeaderboardRowUi> = emptyList()
+    val leaderboard: List<LeaderboardRowUi> = emptyList(),
+    val isLanMatch: Boolean = false
+)
+
+data class MidMatchLeavePrompt(
+    val active: Boolean = false,
+    val departedName: String = "",
+    val departedFighterId: Int = -1,
+    val isHostDisconnected: Boolean = false,
+    val canForceResume: Boolean = false,
+    val readyCount: Int = 0,
+    val totalRemainingHumans: Int = 1,
+    val localConfirmed: Boolean = false
 )
 
 object GameCatalog {
@@ -530,6 +564,23 @@ object GameCatalog {
     fun isGrenadeUnlocked(id: Int, level: Int): Boolean =
         id in GRENADES.indices && level >= grenadeUnlockLevel(id)
 
+    fun levelStats(level: Int): LevelStats {
+        val lv = level.coerceAtLeast(1)
+        val prog = 1f - kotlin.math.exp(-(lv - 1) * 0.11f)
+        return LevelStats(
+            level = lv,
+            maxHp = 100f + prog * 35f,
+            damageMult = 1f + prog * 0.18f,
+            damageReduction = prog * 0.16f,
+            walkSpeed = 4.9f * (1f + prog * 0.10f),
+            sprintSpeed = 7.6f * (1f + prog * 0.15f),
+            maxStamina = 1.0f + prog * 0.55f,
+            staminaRegen = 0.28f * (1f + prog * 0.55f),
+            dodgeSpeed = 11.5f * (1f + prog * 0.22f),
+            dodgeCostMult = 1f - prog * 0.24f
+        )
+    }
+
     fun sanitizeLoadoutForLevel(ld: LoadoutConfig, level: Int): LoadoutConfig {
         val safePrimary = when {
             ld.startWeapon < 0 -> -1
@@ -540,6 +591,10 @@ object GameCatalog {
             ld.meleeWeapon < 0 -> -1
             isWeaponUnlocked(ld.meleeWeapon, level) -> ld.meleeWeapon
             else -> 14
+        }
+        val safeExtra = (0..2).map { idx ->
+            val wId = ld.extraWeapons.getOrElse(idx) { -1 }
+            if (wId >= 0 && isWeaponUnlocked(wId, level) && WEAPON_STATS.getOrNull(wId)?.isMelee == false) wId else -1
         }
         val filteredNades = ld.nades.filter { isGrenadeUnlocked(it, level) }.take(MAX_NADES)
         val safeNades = if (ld.nades.isNotEmpty() && filteredNades.isEmpty()) {
@@ -552,7 +607,8 @@ object GameCatalog {
             startWeapon = safePrimary,
             meleeWeapon = safeMelee,
             dualPistol = dualOk,
-            nades = safeNades
+            nades = safeNades,
+            extraWeapons = safeExtra
         )
     }
 

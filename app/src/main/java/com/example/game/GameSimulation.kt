@@ -16,7 +16,8 @@ data class PlayerInputState(
     @Volatile var moveZ: Float = 0f,
     @Volatile var fireHeld: Boolean = false,
     @Volatile var adsHeld: Boolean = false,
-    @Volatile var sprintToggle: Boolean = false,
+    @Volatile var sprintHeld: Boolean = false,
+    @Volatile var parachuteEdge: Boolean = false,
     @Volatile var jetHeld: Boolean = false,
     @Volatile var jumpEdge: Boolean = false,
     @Volatile var crouchEdge: Boolean = false,
@@ -146,10 +147,22 @@ class GameSimulation(
     // LAN packet callbacks wired when LAN mode is active
     var onLanSendPacket: ((msg: JSONObject, reliable: Boolean) -> Unit)? = null
     var onMatchEnded: ((EndMatchResult) -> Unit)? = null
+    var onLeavePausePromptChanged: ((MidMatchLeavePrompt) -> Unit)? = null
     @Volatile var isLanMatch = false
     @Volatile var isLanHost = false
     private var lanPayload: LanStartPayload? = null
     private var lanSyncAccum = 0f
+    private val leavePausePendingIds = LinkedHashSet<Int>()
+    private var leavePauseLeadFid: Int = -1
+    private var leavePauseLeadName: String = ""
+    private val leaveContinueSlots = LinkedHashSet<Int>()
+    private var isGuestHostLostPause = false
+    private var guestLocalLeaveConfirmed = false
+    private var guestLeavePromptCache = MidMatchLeavePrompt()
+    private var sprintDepletedLock = false
+    private var localHeadshotKills = 0
+    private var localStreakXp = 0
+    private var localObjectiveXp = 0
 
     fun getLocalPlayer(): Fighter? = fighters.firstOrNull { it.isPlayer }
 
@@ -190,7 +203,8 @@ class GameSimulation(
                 charIndex = me.charIndex,
                 look = me.look,
                 dualPistol = me.dualPistol,
-                nades = me.nades
+                nades = me.nades,
+                extraWeapons = me.extraWeapons
             )
         } else loadout
         startMatchInternal(payload.matchCfg, effectiveLd, st, pf, payload, onProgress)
@@ -204,24 +218,38 @@ class GameSimulation(
         lan: LanStartPayload?,
         onProgress: (Float, String) -> Unit
     ) {
-        matchCfg = cfg
-        loadout = ld
-        settings = st
-        profile = pf
-        thirdPersonCam = ld.thirdPerson
+        synchronized(snapLock) {
+            matchCfg = cfg
+            loadout = ld
+            settings = st
+            profile = pf
+            thirdPersonCam = ld.thirdPerson
 
-        isRunning = false
-        isPaused = false
-        isEnding = false
-        timeSec = 0f
+            isRunning = false
+            isPaused = false
+            isEnding = false
+            timeSec = 0f
+            leavePausePendingIds.clear()
+            leaveContinueSlots.clear()
+            leavePauseLeadFid = -1
+            leavePauseLeadName = ""
+            isGuestHostLostPause = false
+            guestLocalLeaveConfirmed = false
+            guestLeavePromptCache = MidMatchLeavePrompt()
+            onLeavePausePromptChanged?.invoke(MidMatchLeavePrompt(active = false))
 
-        fighters.clear(); chests.clear(); loot.clear(); nades.clear()
-        clouds.clear(); rockets.clear(); tracers.clear(); particles.clear()
-        bases.clear(); flags.clear(); killFeed.clear(); skullBreaks.clear()
-        throwArcSnap = ThrowArcSnapshot()
-        killBannerText = null; killBannerSub = null; killBannerTimer = 0f
-        multiKillText = null; multiKillTimer = 0f; headshotBannerTimer = 0f
-        input.consumeDodgePumps()
+            fighters.clear(); chests.clear(); loot.clear(); nades.clear()
+            clouds.clear(); rockets.clear(); tracers.clear(); particles.clear()
+            bases.clear(); flags.clear(); killFeed.clear(); skullBreaks.clear()
+            throwArcSnap = ThrowArcSnapshot()
+            killBannerText = null; killBannerSub = null; killBannerTimer = 0f
+            multiKillText = null; multiKillTimer = 0f; headshotBannerTimer = 0f
+            sprintDepletedLock = false
+            localHeadshotKills = 0
+            localStreakXp = 0
+            localObjectiveXp = 0
+            input.consumeDodgePumps()
+        }
 
         onProgress(0.15f, "Chargement de la carte…")
         val mapDef = GameCatalog.MAPS[cfg.mapIndex.coerceIn(0, GameCatalog.MAPS.lastIndex)]
@@ -237,7 +265,8 @@ class GameSimulation(
             input.adsToggleEdge = false
             input.respawnEdge = false
             input.selectNadeTypeRequest = -1
-            input.sprintToggle = false
+            input.sprintHeld = false
+            input.parachuteEdge = false
             world = col
             BotAiController.bindWorld(col, mapDef.undergroundOnly)
             renderer.loadedMapModel = mapModel
@@ -264,11 +293,27 @@ class GameSimulation(
                 audio.setPlaneLoop(false)
                 fighters.forEach { respawnAtArena(it, col, mapDef.undergroundOnly, rng) }
             }
+
+            // Guarantee finite valid coordinates and initial camera BEFORE opening HUD/rendering
+            fighters.forEach { f ->
+                if (!f.pos.x.isFinite() || !f.pos.y.isFinite() || !f.pos.z.isFinite()) {
+                    f.pos.set(0f, (col.groundY(0f, 0f, 80f, 120f) ?: 1f), 0f)
+                }
+                if (!usePlane) {
+                    col.clampBounds(f.pos)
+                }
+            }
+            camFov = settings.fov
+            getLocalPlayer()?.let { lp ->
+                tpsEyeInit = false
+                updateCamera(lp, 0.05f, col)
+                audio.setListener(camPos.x, camPos.y, camPos.z, lp.yaw)
+            }
+            isLobbyPreview = false
+            isRunning = true
         }
 
         audio.startAmbient(mapDef.ambientSfx)
-        isLobbyPreview = false
-        isRunning = true
         onProgress(1.0f, "Prêt !")
     }
 
@@ -332,12 +377,10 @@ class GameSimulation(
     }
 
     private fun spawnChests(col: WorldCollider, undergroundOnly: Boolean, rng: java.util.Random? = null) {
-        val count = 18
-        for (i in 0 until count) {
-            val p = if (undergroundOnly) col.randomWalkUnderground(rng) else col.randomWalkSurface(rng)
-            val gy = col.groundY(p.x, p.z, p.y + 1.8f, 5f) ?: p.y
+        val spots = col.generateDistributedChestSpots(20, undergroundOnly, rng)
+        for ((i, p) in spots.withIndex()) {
             val yaw = (rng?.nextFloat() ?: Math.random().toFloat()) * 6.28f
-            chests.add(ChestObj(i, Vec3(p.x, gy, p.z), yaw))
+            chests.add(ChestObj(i, p, yaw))
         }
     }
 
@@ -381,6 +424,35 @@ class GameSimulation(
         }
     }
 
+    private fun applyFighterLevel(f: Fighter, lv: Int) {
+        f.level = lv.coerceAtLeast(1)
+        val ls = GameCatalog.levelStats(f.level)
+        f.maxHp = ls.maxHp
+        f.hp = ls.maxHp
+        f.maxStamina = ls.maxStamina
+        f.stamina = ls.maxStamina
+    }
+
+    private fun equipCustomLoadout(f: Fighter, ld: LoadoutConfig, customStartWeapons: Boolean) {
+        f.inv[0] = if (ld.meleeWeapon >= 0) WeaponSlot(ld.meleeWeapon, 0, 0) else null
+        val startW = if (customStartWeapons) ld.startWeapon else 2
+        if (startW >= 0) equipWeaponToSlot(f, startW, 1)
+        if (customStartWeapons) {
+            for (s in 2..4) {
+                val extraW = ld.extraWeapons.getOrElse(s - 2) { -1 }
+                if (extraW >= 0) equipWeaponToSlot(f, extraW, s)
+            }
+        }
+        f.curSlot = (1..4).firstOrNull { f.inv[it] != null } ?: 0
+        f.dualId = if (
+            ld.dualPistol &&
+            startW >= 0 &&
+            GameCatalog.WEAPON_STATS.getOrNull(startW)?.cat == "Pistolet"
+        ) startW else 0
+        f.nades.clear()
+        f.nades.addAll(ld.nades)
+    }
+
     private fun spawnFighters(col: WorldCollider) {
         val isTeam = matchCfg.teamMode == 1
         val nT = if (isTeam) matchCfg.numTeams.coerceIn(2, 3) else 1
@@ -400,20 +472,8 @@ class GameSimulation(
             charIndex = sanitizedLoadout.charIndex,
             look = sanitizedLoadout.look
         )
-        player.inv[0] = if (sanitizedLoadout.meleeWeapon >= 0) WeaponSlot(sanitizedLoadout.meleeWeapon, 0, 0) else null
-        val startW = if (matchCfg.customStartWeapons) sanitizedLoadout.startWeapon else 2
-        if (startW >= 0) equipWeaponToSlot(player, startW, 1)
-        player.curSlot = when {
-            player.inv[1] != null -> 1
-            player.inv[0] != null -> 0
-            else -> 1
-        }
-        player.dualId = if (
-            sanitizedLoadout.dualPistol &&
-            startW >= 0 &&
-            GameCatalog.WEAPON_STATS.getOrNull(startW)?.cat == "Pistolet"
-        ) startW else 0
-        player.nades.clear(); player.nades.addAll(sanitizedLoadout.nades)
+        applyFighterLevel(player, profile.level)
+        equipCustomLoadout(player, sanitizedLoadout, matchCfg.customStartWeapons)
         fighters.add(player)
 
         val botTeams = ArrayList<Int>()
@@ -432,6 +492,7 @@ class GameSimulation(
             .filter { !it.isMelee && GameCatalog.isWeaponUnlocked(it.id, profile.level) }
             .ifEmpty { listOf(GameCatalog.WEAPON_STATS[2], GameCatalog.WEAPON_STATS[8]) }
         val axeUnlocked = GameCatalog.isWeaponUnlocked(15, profile.level)
+        val botLevel = ((profile.level + matchCfg.botDifficulty * 2) / 2).coerceIn(1, 15)
         val shuffledBotNames = GameCatalog.BOT_NAMES.shuffled()
         val shuffledChars = GameCatalog.CHAR_MODELS.indices.shuffled()
         for ((idx, bt) in botTeams.withIndex()) {
@@ -449,6 +510,7 @@ class GameSimulation(
                 charIndex = shuffledChars[idx % shuffledChars.size],
                 look = botLook
             )
+            applyFighterLevel(bot, botLevel)
             bot.inv[0] = WeaponSlot(if (axeUnlocked && idx % 2 == 1) 15 else 14, 0, 0)
             val bw = unlockedGuns[(Math.random() * unlockedGuns.size).toInt().coerceIn(0, unlockedGuns.lastIndex)].id
             equipWeaponToSlot(bot, bw, 1)
@@ -477,24 +539,45 @@ class GameSimulation(
             )
             f.isRemoteHuman = !isMe
             f.remoteSlotId = m.slot
-            f.inv[0] = if (m.meleeWeapon >= 0) WeaponSlot(m.meleeWeapon, 0, 0) else null
-            val startW = if (cfg.customStartWeapons) m.startWeapon else 2
-            if (startW >= 0) equipWeaponToSlot(f, startW, 1)
-            f.curSlot = when {
-                f.inv[1] != null -> 1
-                f.inv[0] != null -> 0
-                else -> 1
-            }
-            f.dualId = if (
-                m.dualPistol &&
-                startW >= 0 &&
-                GameCatalog.WEAPON_STATS.getOrNull(startW)?.cat == "Pistolet"
-            ) startW else 0
-            f.nades.clear()
-            f.nades.addAll(m.nades)
+            applyFighterLevel(f, m.level)
+            val mLd = LoadoutConfig(
+                color = m.color,
+                startWeapon = m.startWeapon,
+                meleeWeapon = m.meleeWeapon,
+                charIndex = m.charIndex,
+                look = m.look,
+                dualPistol = m.dualPistol,
+                nades = m.nades,
+                extraWeapons = m.extraWeapons
+            )
+            equipCustomLoadout(f, mLd, cfg.customStartWeapons)
             fighters.add(f)
         }
 
+        if (fighters.none { it.isPlayer }) {
+            // Fallback guarantee so 3rd/4th client NEVER ends up without a local player fighter
+            val byName = fighters.firstOrNull { it.isRemoteHuman && it.name == profile.name }
+            if (byName != null) {
+                byName.isPlayer = true
+                byName.isRemoteHuman = false
+            } else {
+                val safeLd = GameCatalog.sanitizeLoadoutForLevel(loadout, profile.level)
+                val fallback = Fighter(
+                    id = 100 + payload.humans.size,
+                    name = profile.name,
+                    team = 0,
+                    isPlayer = true,
+                    color = safeLd.color,
+                    charIndex = safeLd.charIndex,
+                    look = safeLd.look
+                )
+                applyFighterLevel(fallback, profile.level)
+                equipCustomLoadout(fallback, safeLd, cfg.customStartWeapons)
+                fighters.add(fallback)
+            }
+        }
+
+        val botLevel = ((profile.level + cfg.botDifficulty * 2) / 2).coerceIn(1, 15)
         for (b in payload.bots) {
             val assignedTeam = if (isTeam) b.team.coerceIn(0, nT - 1) else b.team
             val bot = Fighter(
@@ -506,6 +589,7 @@ class GameSimulation(
                 charIndex = b.charIndex,
                 look = b.look
             )
+            applyFighterLevel(bot, botLevel)
             bot.inv[0] = WeaponSlot(b.meleeId, 0, 0)
             equipWeaponToSlot(bot, b.weaponId, 1)
             bot.curSlot = 1
@@ -537,7 +621,8 @@ class GameSimulation(
         } else if (undergroundOnly) col.randomWalkUnderground(rng) else col.randomWalkSurface(rng)
         f.pos.copy(p)
         f.vel.set(0f, 0f, 0f)
-        f.hp = 100f
+        f.hp = f.maxHp
+        f.stamina = f.maxStamina
         f.shield = 0f
         f.alive = true
         f.mode = "normal"
@@ -550,6 +635,8 @@ class GameSimulation(
         f.respawnReady = false
         f.respT = 0f
         f.deadT = 0f
+        f.healDelayT = 0f
+        f.killStreak = 0
         f.inv.forEach { sl ->
             if (sl != null) {
                 val st = GameCatalog.WEAPON_STATS.getOrNull(sl.w)
@@ -561,7 +648,8 @@ class GameSimulation(
         }
         if (f.isPlayer) {
             tpsEyeInit = false
-            input.sprintToggle = false
+            input.sprintHeld = false
+            sprintDepletedLock = false
         }
     }
 
@@ -703,12 +791,22 @@ class GameSimulation(
                 interpolateNetworkFighter(f, dt)
             }
 
-            // Passive jetfuel / stamina regen (jetpack stays locked after depletion until grounded)
+            // Passive jetfuel / stamina regen + 5s out-of-combat HP auto-regeneration
+            val ls = GameCatalog.levelStats(f.level)
             if (f.ground) f.jetEmptyLock = false
             if (!f.jet && (f.ground || !f.jetEmptyLock)) {
                 f.jetFuel = min(1f, f.jetFuel + dt * 0.24f)
             }
-            if (!f.sprint && f.dodgeActiveT <= 0f) f.stamina = min(1f, f.stamina + dt * 0.28f)
+            if (!f.sprint && f.dodgeActiveT <= 0f) {
+                f.stamina = min(f.maxStamina, f.stamina + dt * ls.staminaRegen)
+            }
+            if (!isLanMatch || isLanHost) {
+                if (f.healDelayT > 0f) {
+                    f.healDelayT = max(0f, f.healDelayT - dt)
+                } else if (f.mode == "normal" && f.hp < f.maxHp) {
+                    f.hp = min(f.maxHp, f.hp + dt * 7.5f)
+                }
+            }
         }
 
         updateProjectilesAndNades(dt, col)
@@ -767,8 +865,10 @@ class GameSimulation(
             planeLocalToWorld(p.planeLocalX, 3.03f, p.planeLocalZ, p.pos)
             if (input.jumpEdge || p.planeLocalZ <= -8.25f) {
                 input.jumpEdge = false
+                input.parachuteEdge = false
                 jumpFromPlane(p)
             }
+            input.parachuteEdge = false
             return
         }
 
@@ -781,13 +881,15 @@ class GameSimulation(
             val targetVz = (fwd.z * -input.moveZ + right.z * input.moveX) * spd
             p.vel.x = lerpF(p.vel.x, targetVx, dt * 4f)
             p.vel.z = lerpF(p.vel.z, targetVz, dt * 4f)
-            if (input.jumpEdge) {
+            if (input.jumpEdge || input.parachuteEdge) {
                 input.jumpEdge = false
+                input.parachuteEdge = false
                 if (p.mode == "drop") openChute(p)
             }
             stepAirborneFighter(p, dt)
             return
         }
+        input.parachuteEdge = false
 
         // Actions in normal combat mode
         if (input.dropSlotRequest in 1..4) {
@@ -925,10 +1027,11 @@ class GameSimulation(
             if (p.nades.isNotEmpty()) throwGrenade(p, 0f)
         }
 
+        val lStats = GameCatalog.levelStats(p.level)
         val pumps = input.consumeDodgePumps()
         if (pumps > 0) {
-            if (p.stamina > 0.14f) {
-                p.stamina = max(0f, p.stamina - 0.17f * pumps)
+            if (p.stamina > 0.14f * lStats.dodgeCostMult) {
+                p.stamina = max(0f, p.stamina - 0.17f * lStats.dodgeCostMult * pumps)
                 p.dodgeActiveT = 0.30f
                 p.dodgeDir = -p.dodgeDir
                 audio.play("whoosh", 0.58f)
@@ -940,7 +1043,7 @@ class GameSimulation(
         if (p.dodgeActiveT > 0f) {
             p.dodgeActiveT = max(0f, p.dodgeActiveT - dt)
             p.dodgeOscT += dt * 20f
-            p.stamina = max(0f, p.stamina - dt * 0.42f)
+            p.stamina = max(0f, p.stamina - dt * 0.42f * lStats.dodgeCostMult)
             if (p.stamina <= 0.005f) {
                 p.stamina = 0f
                 p.dodgeActiveT = 0f
@@ -956,9 +1059,6 @@ class GameSimulation(
             input.adsToggleEdge = false
             if (sg != null && sg.type != "none") {
                 p.isZoomLocked = !p.isZoomLocked
-                if (p.isZoomLocked) {
-                    input.sprintToggle = false
-                }
             } else {
                 p.isZoomLocked = false
             }
@@ -966,9 +1066,8 @@ class GameSimulation(
         val wantAds = (p.isZoomLocked || input.adsHeld) && p.reloadT < 0f && sg?.type != "none"
         val targetAds = if (wantAds) 1f else 0f
         p.ads = lerpF(p.ads, targetAds, min(1f, dt * (sg?.aimSpeed ?: 9f)))
-        if (wantAds) input.sprintToggle = false
 
-        // Movement, Sprint & Double-Jump Jetpack
+        // Movement, Hold-to-Sprint & Double-Jump Jetpack
         val fwd = forwardDir(p.yaw, 0f)
         val right = Vec3(cos(p.yaw), 0f, -sin(p.yaw))
         var wx = if (wantAds) 0f else fwd.x * -input.moveZ + right.x * input.moveX
@@ -976,29 +1075,33 @@ class GameSimulation(
         val wl = hypot(wx, wz)
         if (wl > 1f) { wx /= wl; wz /= wl }
 
-        // Stamina drains ONLY on explicit Sprint or Dodge (never on normal walking)
-        p.sprint = input.sprintToggle && !wantAds && p.ads < 0.2f && p.stance == 0 && p.stamina > 0.04f && wl > 0.1f && p.dodgeActiveT <= 0f
+        // Hold-to-Sprint: active strictly while Sprint button is held and stamina remains
+        if (!input.sprintHeld) sprintDepletedLock = false
+        p.sprint = input.sprintHeld && !sprintDepletedLock && !wantAds && p.ads < 0.2f && p.stance == 0 && p.stamina > 0.04f && wl > 0.1f && p.dodgeActiveT <= 0f
         if (p.sprint) {
             p.stamina = max(0f, p.stamina - dt * 0.16f)
             if (p.stamina <= 0.02f) {
-                input.sprintToggle = false
+                sprintDepletedLock = true
                 p.sprint = false
             }
+        } else if (sprintDepletedLock && p.stamina >= p.maxStamina * 0.22f) {
+            sprintDepletedLock = false
         }
 
+        val speedScale = lStats.walkSpeed / 4.9f
         val moveSpeed = when {
             wantAds -> 0f
-            p.stance == 2 -> 1.6f
-            p.stance == 1 -> 2.7f
-            p.sprint -> 7.6f
-            else -> 4.9f
+            p.stance == 2 -> 1.6f * speedScale
+            p.stance == 1 -> 2.7f * speedScale
+            p.sprint -> lStats.sprintSpeed
+            else -> lStats.walkSpeed
         }
         var targetVx = wx * moveSpeed
         var targetVz = wz * moveSpeed
         if (p.dodgeActiveT > 0f && !wantAds) {
             val dashSign = sin(p.dodgeOscT) * p.dodgeDir
-            targetVx = wx * (moveSpeed * 0.5f) + right.x * (dashSign * 11.5f)
-            targetVz = wz * (moveSpeed * 0.5f) + right.z * (dashSign * 11.5f)
+            targetVx = wx * (moveSpeed * 0.5f) + right.x * (dashSign * lStats.dodgeSpeed)
+            targetVz = wz * (moveSpeed * 0.5f) + right.z * (dashSign * lStats.dodgeSpeed)
         }
 
         val jmp = input.jumpEdge
@@ -1078,7 +1181,8 @@ class GameSimulation(
         f.vel.y = lerpF(f.vel.y, termVy, dt * 2.5f)
         f.pos.addScaled(f.vel, dt)
         col.clampBounds(f.pos)
-        if (f.mode == "drop" && f.pos.y < 20f) openChute(f)
+        val gyCur = col.groundY(f.pos.x, f.pos.z, f.pos.y + 1.5f, 60f) ?: 0f
+        if (f.mode == "drop" && (f.pos.y - gyCur) < 12f) openChute(f)
         val gy = col.groundY(f.pos.x, f.pos.z, f.pos.y + 1.5f, 4f)
         if (gy != null && f.pos.y <= gy + 0.05f) {
             f.pos.y = gy
@@ -1265,7 +1369,8 @@ class GameSimulation(
                 if (other.pos.dist(f.pos) <= st.reach) {
                     val to = other.chestPos().sub(eye).normalize()
                     if (to.dot(dir) > 0.35f) {
-                        applyDamage(other, st.dmg, f, false, "melee", eye)
+                        val dmg = st.dmg * GameCatalog.levelStats(f.level).damageMult
+                        applyDamage(other, dmg, f, false, "melee", eye)
                         audio.play("punch", 0.7f)
                     }
                 }
@@ -1358,7 +1463,7 @@ class GameSimulation(
                     ownerTeam = f.team,
                     pos = rPos,
                     vel = baseDir.clone().scale(st.projSpeed),
-                    dmg = st.dmg,
+                    dmg = st.dmg * GameCatalog.levelStats(f.level).damageMult,
                     radius = st.blastRadius,
                     gravity = st.projGravity,
                     life = if (st.isFlare) 3.2f else 4f,
@@ -1455,7 +1560,7 @@ class GameSimulation(
             }
 
             if (hitFighter != null && isServerAuthoritative) {
-                var dmg = st.dmg * hitMult
+                var dmg = st.dmg * hitMult * GameCatalog.levelStats(f.level).damageMult
                 dmg *= if (st.pellets > 1) clampF(1.25f - bestDist / 28f, 0.25f, 1f) else if (st.isSniper) 1f else clampF(1.15f - bestDist / 150f, 0.6f, 1f)
                 if (!f.isPlayer && !f.isRemoteHuman) dmg *= 0.36f * (f.ai?.dmgK ?: 1f)
                 applyDamage(hitFighter, dmg, f, hitHead, if (st.isFlame) "explosion" else "bullet", origin)
@@ -1497,7 +1602,9 @@ class GameSimulation(
     fun applyDamage(victim: Fighter, dmg: Float, attacker: Fighter?, isHead: Boolean, cause: String, srcPos: Vec3?) {
         if (isLanMatch && !isLanHost) return
         if (!victim.alive || victim.mode == "plane") return
-        var rem = dmg
+        val dmgRed = if (cause != "zone") GameCatalog.levelStats(victim.level).damageReduction else 0f
+        var rem = dmg * (1f - dmgRed)
+        victim.healDelayT = 5.0f
         if (victim.shield > 0f && cause != "zone") {
             val abs = min(victim.shield, rem)
             victim.shield -= abs
@@ -1512,10 +1619,6 @@ class GameSimulation(
         if (attacker?.isPlayer == true) {
             hitmarkerTimer = 0.22f
             audio.play("hitmarker", 0.7f)
-            if (isHead) {
-                headshotBannerTimer = 1.5f
-                audio.playHeadshotVoice()
-            }
         }
 
         if (victim.isPlayer) {
@@ -1558,6 +1661,8 @@ class GameSimulation(
         victim.jet = false
         victim.jetArmed = false
         victim.isZoomLocked = false
+        victim.healDelayT = 0f
+        victim.killStreak = 0
         victim.deaths++
         if (victim.isPlayer) audio.stopPlayerSteps()
 
@@ -1573,6 +1678,7 @@ class GameSimulation(
             spawnImpactParticles(skPos, 0xFF2E2E, 8)
             if (killer?.isPlayer == true) {
                 headshotBannerTimer = 1.65f
+                audio.playHeadshotVoice()
             }
         }
 
@@ -1603,6 +1709,7 @@ class GameSimulation(
 
         if (killer != null && killer.id != victim.id) {
             killer.kills++
+            killer.killStreak++
             val icon = if (isHead) "⌖ " else ""
             killFeed.add(0, KillFeedEntry(killFeedId++, "$icon${killer.name} → ${victim.name}", if (killer.isPlayer) 0xFFD23F else 0xFFFFFF))
             if (killFeed.size > 4) killFeed.removeAt(killFeed.lastIndex)
@@ -1616,17 +1723,31 @@ class GameSimulation(
             }
             killBannerTimer = 2.6f
 
-            if (killer.isPlayer && killer.kills in intArrayOf(2, 3, 4, 5, 10)) {
-                multiKillText = when (killer.kills) {
-                    2 -> "DOUBLE KILL !"
-                    3 -> "TRIPLE KILL !"
-                    4 -> "QUADRA KILL !"
-                    5 -> "PENTA KILL !"
-                    10 -> "10 KILLS ! DOMINATEUR"
-                    else -> null
+            if (killer.isPlayer) {
+                if (isHead) localHeadshotKills++
+                val streak = killer.killStreak
+                if (streak >= 2) {
+                    multiKillText = when (streak) {
+                        2 -> "DOUBLE KILL !"
+                        3 -> "TRIPLE KILL !"
+                        4 -> "QUADRA KILL !"
+                        5 -> "PENTA KILL !"
+                        10 -> "10 KILLS ! DOMINATEUR"
+                        else -> "SÉRIE ×$streak !"
+                    }
+                    multiKillTimer = 2.3f
+                    localStreakXp += when (streak) {
+                        2 -> 15
+                        3 -> 25
+                        4 -> 35
+                        5 -> 50
+                        10 -> 80
+                        else -> 20
+                    }
+                    if (streak in intArrayOf(2, 3, 4, 5, 10)) {
+                        audio.playMultiKillVoice(streak, delayMs = if (isHead) 620L else 0L)
+                    }
                 }
-                multiKillTimer = 2.3f
-                audio.playMultiKillVoice(killer.kills, delayMs = if (isHead) 620L else 0L)
             }
         } else {
             killFeed.add(0, KillFeedEntry(killFeedId++, "${victim.name} ($cause)", 0xFFFF7A7A.toInt()))
@@ -1733,7 +1854,8 @@ class GameSimulation(
         val deaths = lp?.deaths ?: 0
         val aliveCount = fighters.count { it.alive }
         val rank = if (win) 1 else aliveCount + 1
-        val xp = (kills * 25 + if (win) 120 else 25).coerceAtLeast(15)
+        // Combat-only XP: kills, fatal headshots, kill streaks, objectives & victory (0 XP on chests/defeat with 0 combat)
+        val xp = kills * 25 + localHeadshotKills * 15 + localStreakXp + localObjectiveXp + if (win) 120 else 0
 
         val (summary, lbl) = if (matchCfg.teamMode == 1) {
             val s = (0 until matchCfg.numTeams).joinToString(" - ") { t ->
@@ -1763,6 +1885,14 @@ class GameSimulation(
         val finalLb = buildLeaderboard()
         val myRank = finalLb.indexOfFirst { it.isLocalPlayer }.let { if (it >= 0) it + 1 else rank }
 
+        leavePausePendingIds.clear()
+        leaveContinueSlots.clear()
+        leavePauseLeadFid = -1
+        leavePauseLeadName = ""
+        isGuestHostLostPause = false
+        guestLocalLeaveConfirmed = false
+        onLeavePausePromptChanged?.invoke(MidMatchLeavePrompt(active = false))
+
         onMatchEnded?.invoke(
             EndMatchResult(
                 win = win,
@@ -1777,7 +1907,8 @@ class GameSimulation(
                 leveledUp = newLv > oldLv,
                 newLevel = newLv,
                 isRespawnMode = matchCfg.isRespawn,
-                leaderboard = finalLb
+                leaderboard = finalLb,
+                isLanMatch = isLanMatch
             )
         )
     }
@@ -2026,7 +2157,7 @@ class GameSimulation(
                 for (f in fighters) {
                     if (f.alive && f.team == g.ownerTeam && f.pos.dist(g.pos) < 5.5f) {
                         f.shield = min(50f, f.shield + 50f)
-                        f.hp = min(100f, f.hp + 20f)
+                        f.hp = min(f.maxHp, f.hp + 20f)
                     }
                 }
                 audio.play("power_up", 0.7f, pos = g.pos, maxDist = 30f)
@@ -2088,6 +2219,7 @@ class GameSimulation(
                 val base = bases.firstOrNull { it.team == c.team }
                 if (base != null && c.pos.dist(base.pos) < 4.2f) {
                     base.score++
+                    if (c.isPlayer) localObjectiveXp += 35
                     c.carryingFlagId = -1
                     fl.carrierId = -1
                     fl.state = if (tm == 1) "scored" else "stolen_scored"
@@ -2116,6 +2248,7 @@ class GameSimulation(
                                 fl.owner = t
                                 fl.homeTeam = t
                                 bases.getOrNull(t)?.let { it.score++ }
+                                if (inside.any { it.isPlayer }) localObjectiveXp += 25
                                 fl.capProg = 0f
                                 toast("${GameCatalog.TEAM_NAMES[t]} contrôle la zone !", 1.8f)
                                 audio.play("power_up", 0.6f)
@@ -2192,8 +2325,8 @@ class GameSimulation(
                 if (f.isPlayer) { toast("+ munitions"); audio.play("ammo", 0.6f) }
             }
             "hp" -> {
-                if (f.hp >= 100f) return false
-                f.hp = min(100f, f.hp + 30f)
+                if (f.hp >= f.maxHp) return false
+                f.hp = min(f.maxHp, f.hp + 30f)
                 if (f.isPlayer) { toast("+30 santé"); audio.play("health", 0.65f) }
             }
             "sh" -> {
@@ -2587,6 +2720,7 @@ class GameSimulation(
 
         HudUiState(
             hp = lp.hp,
+            maxHp = lp.maxHp,
             shield = lp.shield,
             aliveCount = fighters.count { it.alive },
             kills = lp.kills,
@@ -2604,7 +2738,7 @@ class GameSimulation(
             currentNadeColor = nadeDef.colorHex,
             heldNadeTypes = lp.nades.distinct(),
             jetFuel = lp.jetFuel,
-            stamina = lp.stamina,
+            stamina = (lp.stamina / lp.maxStamina.coerceAtLeast(0.1f)).coerceIn(0f, 1f),
             canJetpack = !lp.ground && lp.airJumpCount >= 1 && !lp.jetEmptyLock && lp.jetFuel > 0.02f,
             isSprinting = lp.sprint,
             mode = lp.mode,
@@ -2903,18 +3037,88 @@ class GameSimulation(
                 }
             }
             "peer_left" -> {
-                if (!isLanHost) return@synchronized
+                if (!isLanHost || isEnding) return@synchronized
                 val sl = msg.optInt("slot", senderSlot)
-                val f = fighters.firstOrNull { it.remoteSlotId == sl && !it.isPlayer } ?: return@synchronized
-                if (f.alive) {
-                    f.alive = false
-                    f.mode = "dead"
-                    f.hp = 0f
-                    toast("${f.name} a quitté la partie", 2.2f)
-                    onLanSendPacket?.invoke(JSONObject().apply {
-                        put("t", "ev_elim"); put("vid", f.id); put("kid", -1); put("head", false); put("cause", "déconnexion")
-                    }, true)
-                    checkMatchEnd(false)
+                val f = fighters.firstOrNull { it.remoteSlotId == sl && !it.isPlayer && it.isRemoteHuman } ?: return@synchronized
+                f.remoteSlotId = -1
+                leavePausePendingIds.add(f.id)
+                if (leavePauseLeadFid < 0) {
+                    leavePauseLeadFid = f.id
+                    leavePauseLeadName = f.name
+                    leaveContinueSlots.clear()
+                }
+                isPaused = true
+                audio.setJetLoop(false)
+                audio.setPlaneLoop(false)
+                val remSlots = remainingHumanSlotsLocked()
+                if (leaveContinueSlots.isNotEmpty() && leaveContinueSlots.containsAll(remSlots)) {
+                    resumeAfterLeaveWithBotsLocked()
+                } else {
+                    broadcastPauseLeaveLocked(remSlots.size)
+                    emitHostLeavePromptLocked(remSlots.size)
+                }
+            }
+            "c_leave_continue" -> {
+                if (!isLanHost || leavePausePendingIds.isEmpty() || isEnding) return@synchronized
+                val sl = msg.optInt("slot", senderSlot)
+                if (sl >= 0) leaveContinueSlots.add(sl)
+                val remSlots = remainingHumanSlotsLocked()
+                if (leaveContinueSlots.containsAll(remSlots)) {
+                    resumeAfterLeaveWithBotsLocked()
+                } else {
+                    broadcastPauseLeaveLocked(remSlots.size)
+                    emitHostLeavePromptLocked(remSlots.size)
+                }
+            }
+            "ev_pause_leave" -> {
+                if (isLanHost || isEnding) return@synchronized
+                val depFid = msg.optInt("fid", -1)
+                val depName = msg.optString("name", "Un joueur")
+                val ready = msg.optInt("ready", 0)
+                val total = msg.optInt("total", 1)
+                isPaused = true
+                audio.setJetLoop(false)
+                audio.setPlaneLoop(false)
+                if (guestLeavePromptCache.departedFighterId != depFid || !guestLeavePromptCache.active) {
+                    guestLocalLeaveConfirmed = false
+                }
+                val prompt = MidMatchLeavePrompt(
+                    active = true,
+                    departedName = depName,
+                    departedFighterId = depFid,
+                    isHostDisconnected = false,
+                    canForceResume = false,
+                    readyCount = ready,
+                    totalRemainingHumans = total,
+                    localConfirmed = guestLocalLeaveConfirmed
+                )
+                guestLeavePromptCache = prompt
+                onLeavePausePromptChanged?.invoke(prompt)
+            }
+            "ev_resume_bot" -> {
+                if (isLanHost) return@synchronized
+                val arr = msg.optJSONArray("bots")
+                val replacedNames = ArrayList<String>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val fid = o.optInt("fid", -1)
+                        val botName = o.optString("botName", "Bot")
+                        fighters.firstOrNull { it.id == fid }?.let { f ->
+                            f.isRemoteHuman = false
+                            f.remoteSlotId = -1
+                            f.hasNetTarget = false
+                            f.name = botName
+                            replacedNames.add(botName)
+                        }
+                    }
+                }
+                guestLocalLeaveConfirmed = false
+                guestLeavePromptCache = MidMatchLeavePrompt()
+                isPaused = false
+                onLeavePausePromptChanged?.invoke(MidMatchLeavePrompt(active = false))
+                if (replacedNames.isNotEmpty()) {
+                    toast("Reprise : ${replacedNames.joinToString()} (Bot)", 2.4f)
                 }
             }
             "w_state" -> {
@@ -3051,18 +3255,14 @@ class GameSimulation(
                 if (isLanHost) return@synchronized
                 val vid = msg.optInt("vid", -1)
                 val aid = msg.optInt("aid", -1)
-                val isHead = msg.optBoolean("head", false)
                 val victim = fighters.firstOrNull { it.id == vid } ?: return@synchronized
                 val attacker = fighters.firstOrNull { it.id == aid }
                 victim.hp = msg.optDouble("hp", victim.hp.toDouble()).toFloat()
                 victim.shield = msg.optDouble("sh", victim.shield.toDouble()).toFloat()
+                victim.healDelayT = 5.0f
                 if (attacker?.isPlayer == true) {
                     hitmarkerTimer = 0.22f
                     audio.play("hitmarker", 0.7f)
-                    if (isHead) {
-                        headshotBannerTimer = 1.5f
-                        audio.playHeadshotVoice()
-                    }
                 }
                 if (victim.isPlayer) {
                     damageFlashAlpha = 0.65f
@@ -3168,7 +3368,8 @@ class GameSimulation(
                 f.pos.set(nx, ny, nz)
                 f.netTargetX = nx; f.netTargetY = ny; f.netTargetZ = nz
                 f.vel.set(0f, 0f, 0f)
-                f.hp = 100f; f.shield = 0f; f.alive = true; f.mode = "normal"
+                f.hp = f.maxHp; f.stamina = f.maxStamina; f.shield = 0f; f.alive = true; f.mode = "normal"
+                f.healDelayT = 0f; f.killStreak = 0
                 f.respawnReady = false; f.respT = 0f; f.deadT = 0f
                 f.inv.forEach { sl ->
                     if (sl != null) {
@@ -3181,7 +3382,8 @@ class GameSimulation(
                 }
                 if (f.isPlayer) {
                     tpsEyeInit = false
-                    input.sprintToggle = false
+                    input.sprintHeld = false
+                    sprintDepletedLock = false
                 }
             }
             "ev_match_end" -> {
@@ -3193,6 +3395,150 @@ class GameSimulation(
                 val didWin = lp != null && (lp.id == winId || (winTeam >= 0 && lp.team == winTeam))
                 finishMatch(didWin)
             }
+        }
+    }
+
+    fun confirmContinueAfterPlayerLeave(forceResume: Boolean = false) = synchronized(snapLock) {
+        if (!isRunning || isEnding) return@synchronized
+        if (isGuestHostLostPause) {
+            for (f in fighters) {
+                if (!f.isPlayer && f.isRemoteHuman) {
+                    convertFighterToBotLocked(f)
+                }
+            }
+            isGuestHostLostPause = false
+            isLanMatch = false
+            isLanHost = false
+            guestLeavePromptCache = MidMatchLeavePrompt()
+            isPaused = false
+            onLeavePausePromptChanged?.invoke(MidMatchLeavePrompt(active = false))
+            toast("Partie reprise en local avec des bots", 2.5f)
+            return@synchronized
+        }
+        if (isLanHost && leavePausePendingIds.isNotEmpty()) {
+            leaveContinueSlots.add(0)
+            val remSlots = remainingHumanSlotsLocked()
+            if (forceResume || leaveContinueSlots.containsAll(remSlots)) {
+                resumeAfterLeaveWithBotsLocked()
+            } else {
+                broadcastPauseLeaveLocked(remSlots.size)
+                emitHostLeavePromptLocked(remSlots.size)
+            }
+        } else if (isLanMatch && !isLanHost && guestLeavePromptCache.active) {
+            guestLocalLeaveConfirmed = true
+            guestLeavePromptCache = guestLeavePromptCache.copy(localConfirmed = true)
+            onLeavePausePromptChanged?.invoke(guestLeavePromptCache)
+            onLanSendPacket?.invoke(JSONObject().apply {
+                put("t", "c_leave_continue")
+                put("slot", getLocalPlayer()?.remoteSlotId ?: -1)
+            }, true)
+        }
+    }
+
+    fun triggerHostDisconnectedPause() = synchronized(snapLock) {
+        if (!isRunning || isEnding || isLanHost) return@synchronized
+        isGuestHostLostPause = true
+        isPaused = true
+        audio.setJetLoop(false)
+        audio.setPlaneLoop(false)
+        val prompt = MidMatchLeavePrompt(
+            active = true,
+            departedName = "L'hôte",
+            departedFighterId = -1,
+            isHostDisconnected = true,
+            canForceResume = false,
+            readyCount = 0,
+            totalRemainingHumans = 1,
+            localConfirmed = false
+        )
+        guestLeavePromptCache = prompt
+        onLeavePausePromptChanged?.invoke(prompt)
+    }
+
+    private fun remainingHumanSlotsLocked(): List<Int> {
+        val slots = ArrayList<Int>()
+        if (getLocalPlayer() != null) slots.add(0)
+        for (f in fighters) {
+            if (!f.isPlayer && f.isRemoteHuman && f.remoteSlotId >= 0) {
+                slots.add(f.remoteSlotId)
+            }
+        }
+        return slots
+    }
+
+    private fun broadcastPauseLeaveLocked(totalRemaining: Int) {
+        onLanSendPacket?.invoke(JSONObject().apply {
+            put("t", "ev_pause_leave")
+            put("fid", leavePauseLeadFid)
+            put("name", leavePauseLeadName)
+            put("ready", leaveContinueSlots.size)
+            put("total", totalRemaining)
+        }, true)
+    }
+
+    private fun emitHostLeavePromptLocked(totalRemaining: Int) {
+        val localConfirmed = 0 in leaveContinueSlots
+        onLeavePausePromptChanged?.invoke(
+            MidMatchLeavePrompt(
+                active = true,
+                departedName = leavePauseLeadName,
+                departedFighterId = leavePauseLeadFid,
+                isHostDisconnected = false,
+                canForceResume = localConfirmed && totalRemaining > 1,
+                readyCount = leaveContinueSlots.size,
+                totalRemainingHumans = totalRemaining,
+                localConfirmed = localConfirmed
+            )
+        )
+    }
+
+    private fun resumeAfterLeaveWithBotsLocked() {
+        val replaced = ArrayList<Pair<Int, String>>()
+        for (fid in leavePausePendingIds) {
+            fighters.firstOrNull { it.id == fid }?.let { f ->
+                convertFighterToBotLocked(f)
+                replaced.add(f.id to f.name)
+            }
+        }
+        leavePausePendingIds.clear()
+        leaveContinueSlots.clear()
+        leavePauseLeadFid = -1
+        leavePauseLeadName = ""
+        isPaused = false
+        onLanSendPacket?.invoke(JSONObject().apply {
+            put("t", "ev_resume_bot")
+            put("bots", JSONArray().apply {
+                replaced.forEach { (fid, botName) ->
+                    put(JSONObject().apply {
+                        put("fid", fid)
+                        put("botName", botName)
+                    })
+                }
+            })
+        }, true)
+        onLeavePausePromptChanged?.invoke(MidMatchLeavePrompt(active = false))
+        if (replaced.isNotEmpty()) {
+            toast("Reprise : ${replaced.joinToString { it.second }}", 2.4f)
+        }
+    }
+
+    private fun convertFighterToBotLocked(f: Fighter) {
+        f.isRemoteHuman = false
+        f.remoteSlotId = -1
+        f.hasNetTarget = false
+        val cleanBase = f.name.removeSuffix(" [Bot]").trim().ifBlank { "Bot" }
+        f.name = "$cleanBase [Bot]"
+        if (f.ai == null) {
+            f.ai = BotAiController.createBotState(matchCfg.botDifficulty)
+        }
+        if (f.mode == "plane") {
+            f.planeJumpDelay = plane.t + 1.2f
+        }
+        if (f.inv[1] == null && f.inv[0] == null) {
+            equipWeaponToSlot(f, 2, 1)
+            f.curSlot = 1
+        } else if (f.activeWeaponSlot() == null) {
+            f.curSlot = if (f.inv[1] != null) 1 else 0
         }
     }
 }

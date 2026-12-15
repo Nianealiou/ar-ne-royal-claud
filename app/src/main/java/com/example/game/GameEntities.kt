@@ -44,9 +44,9 @@ class BotAiState(
 
 class Fighter(
     val id: Int,
-    val name: String,
+    var name: String,
     val team: Int,
-    val isPlayer: Boolean,
+    var isPlayer: Boolean,
     val color: Int,
     val charIndex: Int,
     val look: LookConfig
@@ -94,6 +94,10 @@ class Fighter(
 
     var kills: Int = 0
     var deaths: Int = 0
+    var killStreak: Int = 0
+    var level: Int = 1
+    var maxHp: Float = 100f
+    var maxStamina: Float = 1f
     var respT: Float = 0f
     var deadT: Float = 0f
     var flung: Boolean = false

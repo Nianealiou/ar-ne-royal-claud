@@ -447,6 +447,129 @@ class WorldCollider(
         return Vec3(fb.x, gy, fb.z)
     }
 
+    fun generateDistributedChestSpots(
+        count: Int,
+        undergroundOnly: Boolean,
+        rng: java.util.Random? = null
+    ): List<Vec3> {
+        val spots = ArrayList<Vec3>(count)
+        val minSpacing = if (undergroundOnly) 6.5f else 11.5f
+
+        fun farEnough(p: Vec3, minDist: Float): Boolean {
+            val md2 = minDist * minDist
+            for (s in spots) {
+                val dx = s.x - p.x
+                val dz = s.z - p.z
+                if (dx * dx + dz * dz < md2) return false
+            }
+            return true
+        }
+
+        val xMin = if (undergroundOnly) -22f else limX0
+        val xMax = if (undergroundOnly) 22f else limX1
+        val zMin = if (undergroundOnly) -22f else limZ0
+        val zMax = if (undergroundOnly) 22f else limZ1
+        val cols = 4
+        val rows = 5
+        val secW = (xMax - xMin).coerceAtLeast(4f) / cols
+        val secH = (zMax - zMin).coerceAtLeast(4f) / rows
+
+        // Bucket walkable cells per sector for fast surface/indoor sampling
+        val sectorCells = Array(cols * rows) { ArrayList<Int>() }
+        if (!undergroundOnly && walkableCells.isNotEmpty()) {
+            for (cellIdx in walkableCells) {
+                val cx = x0 + (cellIdx % w) + 0.5f
+                val cz = z0 + (cellIdx / w) + 0.5f
+                val si = ((cx - xMin) / secW).toInt().coerceIn(0, cols - 1)
+                val sj = ((cz - zMin) / secH).toInt().coerceIn(0, rows - 1)
+                sectorCells[sj * cols + si].add(cellIdx)
+            }
+        }
+
+        val order = (0 until cols * rows).toMutableList()
+        for (i in order.lastIndex downTo 1) {
+            val j = (randFloat(rng) * (i + 1)).toInt().coerceIn(0, i)
+            val tmp = order[i]; order[i] = order[j]; order[j] = tmp
+        }
+
+        fun trySampleInSector(secIdx: Int, pass: Int): Vec3? {
+            val si = secIdx % cols
+            val sj = secIdx / cols
+            val sx0 = xMin + si * secW
+            val sz0 = zMin + sj * secH
+            val cells = sectorCells[secIdx]
+            repeat(18) { attempt ->
+                if (undergroundOnly) {
+                    val rx = sx0 + randFloat(rng) * secW
+                    val rz = sz0 + randFloat(rng) * secH
+                    val fy = groundY(rx, rz, 2.8f, 5.5f)
+                    val roofY = groundY(rx, rz, 80f, 76.8f)
+                    if (fy != null && fy in -0.5f..2.2f && roofY != null && roofY > fy + 2.4f) {
+                        val headClear = groundY(rx, rz, fy + 2.1f, 2.5f)
+                        if (headClear != null && abs(headClear - fy) < 0.25f) {
+                            return Vec3(rx, fy, rz)
+                        }
+                    }
+                } else {
+                    var px: Float
+                    var pz: Float
+                    var navY: Float? = null
+                    if (cells.isNotEmpty()) {
+                        val cIdx = cells[(randFloat(rng) * cells.size).toInt().coerceIn(0, cells.lastIndex)]
+                        px = x0 + (cIdx % w) + 0.5f
+                        pz = z0 + (cIdx / w) + 0.5f
+                        navY = heights[cIdx]
+                    } else {
+                        px = sx0 + randFloat(rng) * secW
+                        pz = sz0 + randFloat(rng) * secH
+                    }
+                    // Mix indoor/ground nav level and outdoor/elevated top surface
+                    val tryIndoor = navY != null && ((attempt + pass) % 3 == 0)
+                    val gy = if (tryIndoor) {
+                        groundY(px, pz, navY!! + 1.8f, 5f) ?: groundY(px, pz, 80f, 120f)
+                    } else {
+                        groundY(px, pz, 80f, 120f)
+                    }
+                    if (gy != null) {
+                        val wy = waterSurfaceY(px, pz, gy)
+                        val submerged = wy != null && gy < wy - 0.15f
+                        if (!submerged) {
+                            return Vec3(px, gy, pz)
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        // Pass 1: one chest per sector with strict minimum spacing across the whole map
+        for (secIdx in order) {
+            if (spots.size >= count) break
+            val cand = trySampleInSector(secIdx, 0)
+            if (cand != null && farEnough(cand, minSpacing)) {
+                spots.add(cand)
+            }
+        }
+        // Pass 2: fill any missing slots across sectors with relaxed spacing
+        var pass = 1
+        while (spots.size < count && pass <= 3) {
+            val dist = minSpacing * (1f - pass * 0.2f).coerceAtLeast(0.45f)
+            for (secIdx in order) {
+                if (spots.size >= count) break
+                val cand = trySampleInSector(secIdx, pass)
+                if (cand != null && farEnough(cand, dist)) {
+                    spots.add(cand)
+                }
+            }
+            pass++
+        }
+        while (spots.size < count) {
+            val fb = if (undergroundOnly) randomWalkUnderground(rng) else randomWalkSurface(rng)
+            spots.add(fb)
+        }
+        return spots
+    }
+
     fun nearestWalk(x: Float, z: Float): Pair<Int, Int>? {
         val ci = floor(x - x0).toInt()
         val cj = floor(z - z0).toInt()

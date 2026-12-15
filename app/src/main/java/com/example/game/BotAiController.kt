@@ -304,12 +304,14 @@ object BotAiController {
             bot.jetArmed = false
         }
 
+        val lStats = GameCatalog.levelStats(bot.level)
+        val canSprint = wantSprint && bot.stamina > 0.08f * bot.maxStamina
         val speed = when {
-            bot.stance == 1 -> 2.7f
-            wantSprint && bot.stamina > 0.1f -> 7.2f
-            else -> 4.8f
+            bot.stance == 1 -> 2.7f * (lStats.walkSpeed / 4.9f)
+            canSprint -> lStats.sprintSpeed
+            else -> lStats.walkSpeed
         }
-        bot.sprint = wantSprint && bot.stamina > 0.1f
+        bot.sprint = canSprint
         sim.moveGroundFighter(bot, moveX, moveZ, speed, ai.jumpReq, dt)
     }
 

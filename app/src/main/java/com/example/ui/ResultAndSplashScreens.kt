@@ -34,12 +34,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.CircleShape
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppUpdateInfo
 import com.example.data.EndMatchResult
 import com.example.data.ProfileState
 import com.example.data.UpdateCheckStatus
+import com.example.lan.LanConnectionStatus
+import com.example.lan.LanUiState
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
@@ -416,11 +419,15 @@ fun LoadingOverlay(progress: Float, text: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResultsScreen(
     result: EndMatchResult,
     profile: ProfileState,
+    lanState: LanUiState = LanUiState(),
     onReplay: () -> Unit,
+    onLanRematchVote: (Boolean) -> Unit = {},
+    onLanForceRematch: () -> Unit = {},
     onLobby: () -> Unit
 ) {
     BackHandler { onLobby() }
@@ -589,22 +596,179 @@ fun ResultsScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
-                        onClick = onReplay,
-                        shape = SlantedButtonShape(0.06f),
-                        colors = ButtonDefaults.buttonColors(containerColor = AreneColors.GoldYellow, contentColor = Color(0xFF1A0B4A)),
-                        modifier = Modifier.height(48.dp).testTag("result_replay_button")
-                    ) {
-                        Text("REJOUER", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 18.sp)
+
+                val isLanRematchCapable = result.isLanMatch &&
+                    lanState.active &&
+                    lanState.connStatus != LanConnectionStatus.LOST
+                if (isLanRematchCapable) {
+                    val rm = lanState.rematch
+                    val isHost = lanState.role == "host"
+                    val canRematchWithOthers = lanState.roster.size >= 2
+                    if (rm.active) {
+                        val liveRoster = lanState.roster
+                        val myVote = rm.votes[lanState.localClientId]
+                        val yesCount = liveRoster.count { rm.votes[it.clientId] == true }
+                        val pendingCount = liveRoster.count { rm.votes[it.clientId] == null }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AreneColors.CardViolet.copy(alpha = 0.94f))
+                                .border(1.5.dp, AreneColors.GoldYellow, RoundedCornerShape(12.dp))
+                                .padding(12.dp)
+                                .testTag("result_lan_rematch_card"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "🔄 ${rm.proposerName} PROPOSE DE RECOMMENCER",
+                                fontFamily = BarlowDisplayFont,
+                                fontWeight = FontWeight.Black,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 15.sp,
+                                color = AreneColors.GoldYellow
+                            )
+                            Text(
+                                text = "Même carte, mêmes règles — sans repasser par le lobby",
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                liveRoster.forEach { m ->
+                                    val v = rm.votes[m.clientId]
+                                    val (dotCol, txt, bgCol) = when (v) {
+                                        true -> Triple(Color(0xFF2EEA6C), "✓ ${m.name}", Color(0x332EEA6C))
+                                        false -> Triple(Color(0xFFFF5A5A), "✕ ${m.name}", Color(0x33FF5A5A))
+                                        null -> Triple(AreneColors.GoldYellow, "⏳ ${m.name}", Color(0x28FFFFFF))
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(bgCol)
+                                            .border(1.dp, dotCol.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotCol))
+                                        Text(txt, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    }
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (myVote == null) {
+                                    Button(
+                                        onClick = { onLanRematchVote(true) },
+                                        shape = SlantedButtonShape(0.06f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = AreneColors.HealthGreen, contentColor = Color(0xFF0A1F0E)),
+                                        modifier = Modifier.height(48.dp).testTag("result_rematch_accept")
+                                    ) {
+                                        Text("✓ RECOMMENCER", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 15.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            if (isHost) onLobby() else onLanRematchVote(false)
+                                        },
+                                        shape = SlantedButtonShape(0.06f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = AreneColors.MagentaHot, contentColor = Color.White),
+                                        modifier = Modifier.height(48.dp).testTag("result_rematch_decline")
+                                    ) {
+                                        Text(if (isHost) "✕ REFUSER & LOBBY" else "✕ NON", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 14.sp)
+                                    }
+                                } else if (myVote == true) {
+                                    Text(
+                                        text = "✓ Prêt ($yesCount/${liveRoster.size}) — en attente des autres…",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF9EFFBE),
+                                        modifier = Modifier.align(Alignment.CenterVertically)
+                                    )
+                                    if (isHost && yesCount >= 2 && pendingCount > 0) {
+                                        Button(
+                                            onClick = onLanForceRematch,
+                                            shape = SlantedButtonShape(0.06f),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AreneColors.GoldYellow, contentColor = Color(0xFF1A0B4A)),
+                                            modifier = Modifier.height(48.dp).testTag("result_rematch_force")
+                                        ) {
+                                            Text("▶ LANCER ($yesCount)", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 14.sp)
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Vous avez refusé la revanche",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFFF8A80)
+                                    )
+                                }
+                                Button(
+                                    onClick = onLobby,
+                                    shape = RoundedCornerShape(6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AreneColors.DeepViolet, contentColor = Color.White),
+                                    modifier = Modifier.height(48.dp).testTag("result_lobby_button")
+                                ) {
+                                    Text("LOBBY", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 15.sp)
+                                }
+                            }
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(
+                                onClick = { onLanRematchVote(true) },
+                                enabled = canRematchWithOthers,
+                                shape = SlantedButtonShape(0.06f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AreneColors.GoldYellow,
+                                    contentColor = Color(0xFF1A0B4A),
+                                    disabledContainerColor = Color(0x44445566),
+                                    disabledContentColor = Color.White.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier.height(48.dp).testTag("result_replay_button")
+                            ) {
+                                Text(
+                                    text = if (canRematchWithOthers) "RECOMMENCER (${lanState.roster.size}j)" else "SEUL EN SALLE",
+                                    fontFamily = BarlowDisplayFont,
+                                    fontWeight = FontWeight.Black,
+                                    fontStyle = FontStyle.Italic,
+                                    fontSize = 16.sp
+                                )
+                            }
+                            Button(
+                                onClick = onLobby,
+                                shape = RoundedCornerShape(4.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = AreneColors.CardViolet, contentColor = Color.White),
+                                modifier = Modifier.height(48.dp).testTag("result_lobby_button")
+                            ) {
+                                Text("LOBBY", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 16.sp)
+                            }
+                        }
                     }
-                    Button(
-                        onClick = onLobby,
-                        shape = RoundedCornerShape(4.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AreneColors.CardViolet, contentColor = Color.White),
-                        modifier = Modifier.height(48.dp).testTag("result_lobby_button")
-                    ) {
-                        Text("LOBBY", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 16.sp)
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = onReplay,
+                            shape = SlantedButtonShape(0.06f),
+                            colors = ButtonDefaults.buttonColors(containerColor = AreneColors.GoldYellow, contentColor = Color(0xFF1A0B4A)),
+                            modifier = Modifier.height(48.dp).testTag("result_replay_button")
+                        ) {
+                            Text("REJOUER", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 18.sp)
+                        }
+                        Button(
+                            onClick = onLobby,
+                            shape = RoundedCornerShape(4.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AreneColors.CardViolet, contentColor = Color.White),
+                            modifier = Modifier.height(48.dp).testTag("result_lobby_button")
+                        ) {
+                            Text("LOBBY", fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, fontSize = 16.sp)
+                        }
                     }
                 }
             }

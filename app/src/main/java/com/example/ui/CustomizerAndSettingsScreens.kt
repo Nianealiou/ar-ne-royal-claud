@@ -1,10 +1,13 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -13,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
@@ -25,8 +29,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.example.BuildConfig
 import com.example.data.*
 import kotlin.math.roundToInt
@@ -134,6 +140,142 @@ fun CustomizerScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WeaponDetailDialog(
+    weapon: WeaponStat,
+    profileLevel: Int,
+    onDismiss: () -> Unit
+) {
+    val unlocked = GameCatalog.isWeaponUnlocked(weapon.id, profileLevel)
+    val reqLv = GameCatalog.weaponUnlockLevel(weapon.id)
+    val rarityLabel = when {
+        weapon.dmg < 20f -> "Standard"
+        weapon.dmg < 30f -> "Peu commun"
+        weapon.dmg < 50f -> "Rare"
+        weapon.dmg < 90f -> "Épique"
+        else -> "Légendaire"
+    }
+    val sight = GameCatalog.sightConfig(weapon.id)
+    val (desc, tip) = GameCatalog.weaponInfo(weapon)
+    val rangeOrSpecial = when {
+        weapon.isMelee -> "Corps à corps · ${weapon.reach} m"
+        weapon.isRocket || weapon.isFlare -> "Zone ${weapon.blastRadius} m · Projectile"
+        weapon.isFlame -> "Portée flamme 18 m"
+        weapon.isSniper -> "Lunette ×${sight.zooms.joinToString(" / ×") { it.toInt().toString() }}"
+        weapon.isEnergy -> "Énergie · Visée ${sight.type}"
+        weapon.pellets > 1 -> "${weapon.pellets} plombs · Courte portée"
+        else -> "Portée 150 m · Zoom ×${sight.zooms.firstOrNull() ?: 1.25f}"
+    }
+    val dmgLabel = if (weapon.pellets > 1) "${weapon.dmg.toInt()} ×${weapon.pellets}" else "${weapon.dmg.toInt()}"
+    val cadenceLabel = if (weapon.isMelee) "${"%.2f".format(weapon.rate)}s / coup"
+    else "${"%.2f".format(weapon.rate)}s · ${if (weapon.auto) "Auto" else "Semi-auto"}"
+    val magLabel = if (weapon.isMelee) "Illimité" else "${weapon.mag} / ${weapon.mag * (weapon.mags - 1).coerceAtLeast(1)}"
+    val reloadLabel = if (weapon.isMelee) "Aucun" else "${"%.2f".format(weapon.reload)} s"
+    val accent = Color(weapon.rarityColorHex)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(AreneColors.DeepViolet)
+                .border(2.dp, accent, RoundedCornerShape(14.dp))
+                .padding(14.dp)
+                .verticalScroll(rememberScrollState())
+                .testTag("weapon_detail_dialog"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = weapon.name,
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 20.sp,
+                        color = accent
+                    )
+                    Text(
+                        text = "${weapon.cat} · $rarityLabel",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AreneColors.CyanAccent
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (unlocked) Color(0x332EEA6C) else Color(0x33FFB74D))
+                        .border(1.dp, if (unlocked) Color(0xFF2EEA6C) else Color(0xFFFFB74D), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (unlocked) "Débloquée" else "Niv. $reqLv requis",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        color = if (unlocked) Color(0xFF9EFFBE) else Color(0xFFFFD89B)
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                WeaponStatPill("Dégâts", dmgLabel)
+                WeaponStatPill("Cadence", cadenceLabel)
+                WeaponStatPill("Chargeur", magLabel)
+                WeaponStatPill("Rechargement", reloadLabel)
+                WeaponStatPill("Spécial", rangeOrSpecial)
+                if (!weapon.isMelee && !weapon.isRocket && !weapon.isFlare) {
+                    WeaponStatPill("Headshot", "×2 (mortel)")
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AreneColors.CardViolet.copy(alpha = 0.85f))
+                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(text = desc, fontSize = 12.sp, color = Color.White)
+                Text(text = "Astuce : $tip", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = AreneColors.GoldYellow)
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss, modifier = Modifier.testTag("weapon_detail_close")) {
+                    Text("FERMER", color = AreneColors.CyanAccent, fontWeight = FontWeight.Black)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeaponStatPill(label: String, value: String) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(AreneColors.CardViolet.copy(alpha = 0.8f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 5.dp)
+    ) {
+        Text(text = label, fontSize = 9.sp, color = AreneColors.CyanAccent, fontWeight = FontWeight.Bold)
+        Text(text = value, fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Black)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CharacterCustomizerContent(
     profile: ProfileState,
@@ -148,6 +290,35 @@ fun CharacterCustomizerContent(
     onReset: () -> Unit,
     tagPrefix: String = ""
 ) {
+    var inspectedWeapon by remember { mutableStateOf<WeaponStat?>(null) }
+    var targetGunSlot by remember { mutableIntStateOf(1) }
+
+    inspectedWeapon?.let { w ->
+        WeaponDetailDialog(weapon = w, profileLevel = profile.level) {
+            inspectedWeapon = null
+        }
+    }
+
+    val lvStats = GameCatalog.levelStats(profile.level)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(AreneColors.CardViolet.copy(alpha = 0.72f))
+            .border(1.dp, AreneColors.GoldYellow.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+    ) {
+        val hpPct = (lvStats.maxHp - 100f).roundToInt()
+        val dmgPct = ((lvStats.damageMult - 1f) * 100f).roundToInt()
+        val spdPct = ((lvStats.sprintSpeed / 7.6f - 1f) * 100f).roundToInt()
+        val staPct = ((lvStats.maxStamina - 1f) * 100f).roundToInt()
+        Text(
+            text = "Niv. ${profile.level} · PV ${lvStats.maxHp.roundToInt()} (+$hpPct) · Dégâts +$dmgPct% · Vitesse +$spdPct% · Endur. +$staPct%",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = AreneColors.GoldYellow
+        )
+    }
     when (selectedCustTab) {
         0 -> {
             SectionLabel("Modèle du personnage")
@@ -227,8 +398,35 @@ fun CharacterCustomizerContent(
             }
         }
         1 -> {
-            SectionLabel("Catégorie (Niv. ${profile.level})")
-            FlowOptionRow {
+            val isMeleeCat = selectedWeaponCat == "Couteau"
+            if (!isMeleeCat) {
+                SectionLabel("Emplacement ciblé (Armes perso)")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    (1..4).forEach { slIdx ->
+                        val slW = GameCatalog.WEAPON_STATS.getOrNull(loadout.weaponForSlot(slIdx))?.name?.take(8) ?: "Vide"
+                        SlantedOptionButton(
+                            text = "Slot ${slIdx + 1}: $slW",
+                            selected = targetGunSlot == slIdx,
+                            tag = "${tagPrefix}target_slot_$slIdx"
+                        ) {
+                            targetGunSlot = slIdx
+                        }
+                    }
+                }
+            }
+
+            SectionLabel("Catégorie (Niv. ${profile.level}) · Appui long = Infos")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 GameCatalog.CATEGORIES.forEach { cat ->
                     SlantedOptionButton(
                         text = cat,
@@ -240,27 +438,36 @@ fun CharacterCustomizerContent(
                 }
             }
 
-            val isMeleeCat = selectedWeaponCat == "Couteau"
-            SectionLabel(if (isMeleeCat) "Arme corps à corps" else "Arme de départ")
+            val activeSlotIdx = if (isMeleeCat) 0 else targetGunSlot
+            val activeSlotWeaponId = loadout.weaponForSlot(activeSlotIdx)
+            SectionLabel(if (isMeleeCat) "Arme corps à corps (Slot 1)" else "Arme pour Slot ${targetGunSlot + 1}")
             val weaponsInCat = GameCatalog.WEAPON_STATS.filter { it.cat == selectedWeaponCat }
             FlowOptionRow {
                 SlantedOptionButton(
                     text = "Vide (Déséquipée)",
-                    selected = if (isMeleeCat) loadout.meleeWeapon < 0 else loadout.startWeapon < 0,
-                    tag = if (isMeleeCat) "${tagPrefix}weapon_unequip_melee" else "${tagPrefix}weapon_unequip_primary"
+                    selected = activeSlotWeaponId < 0,
+                    tag = if (isMeleeCat) "${tagPrefix}weapon_unequip_melee" else "${tagPrefix}weapon_unequip_slot_$targetGunSlot"
                 ) {
                     onUpdateLoadout { ld ->
-                        if (isMeleeCat) ld.copy(meleeWeapon = -1)
-                        else ld.copy(startWeapon = -1, dualPistol = false)
+                        when {
+                            isMeleeCat -> ld.copy(meleeWeapon = -1)
+                            targetGunSlot == 1 -> ld.copy(startWeapon = -1, dualPistol = false)
+                            else -> {
+                                val nextExtra = ld.extraWeapons.toMutableList()
+                                while (nextExtra.size < 3) nextExtra.add(-1)
+                                nextExtra[targetGunSlot - 2] = -1
+                                ld.copy(extraWeapons = nextExtra)
+                            }
+                        }
                     }
                 }
                 weaponsInCat.forEach { w ->
                     val unlocked = GameCatalog.isWeaponUnlocked(w.id, profile.level)
                     val reqLv = GameCatalog.weaponUnlockLevel(w.id)
-                    val on = if (w.isMelee) loadout.meleeWeapon == w.id else loadout.startWeapon == w.id
+                    val on = activeSlotWeaponId == w.id
                     Column(
                         modifier = Modifier
-                            .widthIn(min = 88.dp, max = 114.dp)
+                            .widthIn(min = 96.dp, max = 124.dp)
                             .background(
                                 when {
                                     on -> AreneColors.GoldYellow
@@ -272,32 +479,58 @@ fun CharacterCustomizerContent(
                                 width = 2.dp,
                                 color = if (unlocked) Color(w.rarityColorHex) else Color.White.copy(alpha = 0.22f)
                             )
-                            .clickable(enabled = unlocked) {
-                                onUpdateLoadout { ld ->
-                                    if (w.isMelee) ld.copy(meleeWeapon = w.id)
-                                    else ld.copy(
-                                        startWeapon = w.id,
-                                        dualPistol = ld.dualPistol && w.cat == "Pistolet"
-                                    )
-                                }
-                            }
+                            .combinedClickable(
+                                onClick = {
+                                    if (unlocked) {
+                                        onUpdateLoadout { ld ->
+                                            when {
+                                                w.isMelee -> ld.copy(meleeWeapon = w.id)
+                                                targetGunSlot == 1 -> ld.copy(
+                                                    startWeapon = w.id,
+                                                    dualPistol = ld.dualPistol && w.cat == "Pistolet"
+                                                )
+                                                else -> {
+                                                    val nextExtra = ld.extraWeapons.toMutableList()
+                                                    while (nextExtra.size < 3) nextExtra.add(-1)
+                                                    nextExtra[targetGunSlot - 2] = w.id
+                                                    ld.copy(extraWeapons = nextExtra)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        inspectedWeapon = w
+                                    }
+                                },
+                                onLongClick = { inspectedWeapon = w }
+                            )
                             .padding(8.dp)
                             .testTag("${tagPrefix}weapon_card_${w.id}")
                     ) {
-                        Text(
-                            text = w.name,
-                            fontFamily = BarlowDisplayFont,
-                            fontWeight = FontWeight.Black,
-                            fontStyle = FontStyle.Italic,
-                            fontSize = 12.sp,
-                            color = if (on) Color(0xFF1A0B4A) else if (unlocked) Color.White else Color.White.copy(alpha = 0.55f),
-                            maxLines = 2
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = w.name,
+                                fontFamily = BarlowDisplayFont,
+                                fontWeight = FontWeight.Black,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 12.sp,
+                                color = if (on) Color(0xFF1A0B4A) else if (unlocked) Color.White else Color.White.copy(alpha = 0.55f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!unlocked) {
+                                Icon(Icons.Default.Lock, contentDescription = "Verrouillé", tint = AreneColors.GoldYellow, modifier = Modifier.size(12.dp))
+                            }
+                        }
                         Text(
                             text = if (unlocked) {
                                 "DMG ${w.dmg.toInt()} · ${if (w.isMelee) "CAC" else "${w.mag}"}"
                             } else {
-                                "🔒 Niv. $reqLv · DMG ${w.dmg.toInt()}"
+                                "Niv. $reqLv · DMG ${w.dmg.toInt()}"
                             },
                             fontSize = 10.sp,
                             color = if (on) Color(0xFF1A0B4A) else if (unlocked) AreneColors.CyanAccent else Color(0xFFFFB74D)
@@ -308,7 +541,7 @@ fun CharacterCustomizerContent(
 
             val curW = GameCatalog.WEAPON_STATS.getOrNull(loadout.startWeapon)
             if (curW?.cat == "Pistolet") {
-                SectionLabel("Double pistolet")
+                SectionLabel("Double pistolet (Slot 2)")
                 FlowOptionRow {
                     SlantedOptionButton("Simple", !loadout.dualPistol, "${tagPrefix}dual_off") {
                         onUpdateLoadout { it.copy(dualPistol = false) }

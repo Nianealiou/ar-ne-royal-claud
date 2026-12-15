@@ -118,42 +118,64 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Compiler les deux APK Android (14+ et Compat <14)
+      - name: Compiler les deux APK Android (Compat Universel 32/64 bits et Android 14+ arm64)
         shell: bash
         run: |
           sed -i 's/\r$//' ./gradlew
           chmod +x ./gradlew
-          APKSIGNER="$(ls -1 "${ANDROID_HOME}/build-tools"/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
+          BT_DIR="$(ls -d "${ANDROID_HOME}/build-tools"/* 2>/dev/null | sort -V | tail -n 1)"
+          APKSIGNER="${BT_DIR}/apksigner"
+          ZIPALIGN="${BT_DIR}/zipalign"
           APP_VER="$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
           APP_VER="${APP_VER:-8.4}"
           CI_BUILD="$((100 + GITHUB_RUN_NUMBER))"
           echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
           echo "CI_BUILD=$CI_BUILD" >> "$GITHUB_ENV"
 
-          # 1) APK Android 14+ (API 34-36, signature v2+v3)
-          ./gradlew :app:assembleDebug -PoverrideTargetSdk=36 -PoverrideMinSdk=24 -PoverrideVersionCode="$CI_BUILD" -PoverrideGitSha="${GITHUB_SHA}" --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk AreneRoyale-Android14-plus.apk
-          if [ -x "$APKSIGNER" ]; then
-            "$APKSIGNER" sign \
-              --ks debug.keystore --ks-pass pass:android \
-              --ks-key-alias androiddebugkey --key-pass pass:android \
-              --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-              AreneRoyale-Android14-plus.apk
+          # 1) APK Universel 32/64 bits compatible (Android 6.0+ / itel / Vilaon / Android Go / Xender)
+          ./gradlew :app:assembleDebug -PoverrideTargetSdk=34 -PoverrideMinSdk=23 -PoverrideAbiFilters="armeabi-v7a,arm64-v8a" -PoverrideVersionCode="$CI_BUILD" -PoverrideGitSha="${GITHUB_SHA}" --no-daemon --stacktrace
+          if [ -x "$ZIPALIGN" ]; then
+            "$ZIPALIGN" -p -f 4 app/build/outputs/apk/debug/app-debug.apk AreneRoyale-Universal-32bit-Compat-aligned.apk
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk AreneRoyale-Universal-32bit-Compat-aligned.apk
           fi
-
-          # 2) APK Compatibilité Android 7.0 à 13 / Android Go (minSdk 24, targetSdk 33, signature v1+v2)
-          ./gradlew :app:assembleDebug -PoverrideTargetSdk=33 -PoverrideMinSdk=24 -PoverrideVersionCode="$CI_BUILD" -PoverrideGitSha="${GITHUB_SHA}" --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk AreneRoyale-Android7-a-13-Compat.apk
           if [ -x "$APKSIGNER" ]; then
             "$APKSIGNER" sign \
               --ks debug.keystore --ks-pass pass:android \
               --ks-key-alias androiddebugkey --key-pass pass:android \
+              --min-sdk-version 23 \
               --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled false \
-              AreneRoyale-Android7-a-13-Compat.apk
+              --out AreneRoyale-Universal-32bit-Compat.apk \
+              AreneRoyale-Universal-32bit-Compat-aligned.apk
+            "$APKSIGNER" verify --min-sdk-version 23 AreneRoyale-Universal-32bit-Compat.apk
+          else
+            cp AreneRoyale-Universal-32bit-Compat-aligned.apk AreneRoyale-Universal-32bit-Compat.apk
           fi
+          rm -f AreneRoyale-Universal-32bit-Compat-aligned.apk
 
-          # Alias principal pour rétrocompatibilité des liens
-          cp AreneRoyale-Android14-plus.apk AreneRoyale.apk
+          # 2) APK Moderne Android 14+ arm64 (signature v1+v2+v3)
+          ./gradlew :app:assembleDebug -PoverrideTargetSdk=34 -PoverrideMinSdk=23 -PoverrideAbiFilters="arm64-v8a" -PoverrideVersionCode="$CI_BUILD" -PoverrideGitSha="${GITHUB_SHA}" --no-daemon --stacktrace
+          if [ -x "$ZIPALIGN" ]; then
+            "$ZIPALIGN" -p -f 4 app/build/outputs/apk/debug/app-debug.apk AreneRoyale-Android14-arm64-aligned.apk
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk AreneRoyale-Android14-arm64-aligned.apk
+          fi
+          if [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" sign \
+              --ks debug.keystore --ks-pass pass:android \
+              --ks-key-alias androiddebugkey --key-pass pass:android \
+              --min-sdk-version 23 \
+              --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+              --out AreneRoyale-Android14-arm64.apk \
+              AreneRoyale-Android14-arm64-aligned.apk
+            "$APKSIGNER" verify --min-sdk-version 23 AreneRoyale-Android14-arm64.apk
+          else
+            cp AreneRoyale-Android14-arm64-aligned.apk AreneRoyale-Android14-arm64.apk
+          fi
+          rm -f AreneRoyale-Android14-arm64-aligned.apk
+
+          # Alias principal universel pour rétrocompatibilité des liens
+          cp AreneRoyale-Universal-32bit-Compat.apk AreneRoyale.apk
 
           # Génère version.json pour la détection de mise à jour
           UPDATED_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -163,8 +185,8 @@ jobs:
             "build": ${CI_BUILD},
             "sha": "${GITHUB_SHA}",
             "updatedAt": "${UPDATED_ISO}",
-            "apkUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/AreneRoyale-Android14-plus.apk",
-            "apkUrlCompat": "https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/AreneRoyale-Android7-a-13-Compat.apk",
+            "apkUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/AreneRoyale-Android14-arm64.apk",
+            "apkUrlCompat": "https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/AreneRoyale-Universal-32bit-Compat.apk",
             "releaseUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest"
           }
           EOF
@@ -174,8 +196,8 @@ jobs:
         with:
           name: AreneRoyale-apks
           path: |
-            AreneRoyale-Android14-plus.apk
-            AreneRoyale-Android7-a-13-Compat.apk
+            AreneRoyale-Universal-32bit-Compat.apk
+            AreneRoyale-Android14-arm64.apk
             AreneRoyale.apk
             version.json
           if-no-files-found: error
@@ -186,12 +208,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TITLE="Arène Royale — Dernier APK (v${APP_VER} · build ${CI_BUILD})"
-          NOTES="Build APK v${APP_VER} (build ${CI_BUILD}) depuis ${GITHUB_REF_NAME} (${GITHUB_SHA}).\n• Android 14+ : AreneRoyale-Android14-plus.apk\n• Android 7 à 13 / Android Go (Tecno, itel) : AreneRoyale-Android7-a-13-Compat.apk"
+          NOTES="Build APK v${APP_VER} (build ${CI_BUILD}) depuis ${GITHUB_REF_NAME} (${GITHUB_SHA}).\n• Universel Android 6.0+ / 32 & 64 bits (itel, Tecno, Vilaon, Xender) : AreneRoyale-Universal-32bit-Compat.apk\n• Android 14+ (arm64) : AreneRoyale-Android14-arm64.apk"
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest AreneRoyale-Android14-plus.apk AreneRoyale-Android7-a-13-Compat.apk AreneRoyale.apk version.json --clobber
+            gh release upload latest AreneRoyale-Universal-32bit-Compat.apk AreneRoyale-Android14-arm64.apk AreneRoyale.apk version.json --clobber
             gh release edit latest --latest --title "$TITLE" --notes "$(echo -e "$NOTES")"
           else
-            gh release create latest AreneRoyale-Android14-plus.apk AreneRoyale-Android7-a-13-Compat.apk AreneRoyale.apk version.json \
+            gh release create latest AreneRoyale-Universal-32bit-Compat.apk AreneRoyale-Android14-arm64.apk AreneRoyale.apk version.json \
               --latest \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \

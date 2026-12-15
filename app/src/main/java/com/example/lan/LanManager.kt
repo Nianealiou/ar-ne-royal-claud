@@ -20,10 +20,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.io.PrintWriter
+import java.io.OutputStream
 import java.net.*
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -48,7 +50,8 @@ data class LanRosterMember(
     val startWeapon: Int,
     val meleeWeapon: Int,
     val dualPistol: Boolean,
-    val nades: List<Int>
+    val nades: List<Int>,
+    val extraWeapons: List<Int> = listOf(-1, -1, -1)
 ) {
     val fighterId: Int get() = 100 + slot
 }
@@ -84,6 +87,14 @@ data class DiscoveredLanHost(
     val lastSeenMs: Long = System.currentTimeMillis()
 )
 
+data class LanRematchState(
+    val active: Boolean = false,
+    val proposerCid: String = "",
+    val proposerName: String = "",
+    val participants: List<LanRosterMember> = emptyList(),
+    val votes: Map<String, Boolean?> = emptyMap()
+)
+
 data class LanUiState(
     val active: Boolean = false,
     val role: String = "menu", // menu, host, client
@@ -100,15 +111,16 @@ data class LanUiState(
     val localReady: Boolean = false,
     val allReady: Boolean = false,
     val errorText: String? = null,
-    val lastEndpoint: String = ""
+    val lastEndpoint: String = "",
+    val rematch: LanRematchState = LanRematchState()
 )
 
 class LanManager(private val context: Context) {
     companion object {
         const val TCP_PORT = 19840
         const val UDP_PORT = 19841
-        private const val HEARTBEAT_INTERVAL_MS = 2000L
-        private const val HEARTBEAT_TIMEOUT_MS = 5000L
+        private const val HEARTBEAT_INTERVAL_MS = 2500L
+        private const val HEARTBEAT_TIMEOUT_MS = 12000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -125,14 +137,16 @@ class LanManager(private val context: Context) {
     private var multicastLock: WifiManager.MulticastLock? = null
 
     @Volatile private var clientSocket: Socket? = null
-    @Volatile private var clientWriter: PrintWriter? = null
+    @Volatile private var clientOut: OutputStream? = null
     @Volatile private var udpBeaconSocket: DatagramSocket? = null
     @Volatile private var udpListenSocket: DatagramSocket? = null
     private val clientWriteLock = Any()
     @Volatile private var lastHostHeardMs: Long = 0L
+    @Volatile private var lastStartedSeed: Long = -1L
     @Volatile private var manualDisconnect = false
 
-    private val hostPeers = CopyOnWriteArrayList<PeerConn>()
+    private val peerMap = ConcurrentHashMap<String, PeerConn>()
+    private val pendingPeers = CopyOnWriteArrayList<PeerConn>()
     private var nextSlotCounter = 1
     private val rosterLock = Any()
 
@@ -147,56 +161,112 @@ class LanManager(private val context: Context) {
     @Volatile private var localTeamPref: Int = 0
     @Volatile private var localReadyFlag: Boolean = false
     @Volatile var inMatch: Boolean = false
+    @Volatile private var lastLaunchedMatchCfg: MatchConfig? = null
+    @Volatile private var lastLaunchedSoloNoBots: Boolean = false
 
-    // Outgoing queues: reliable control/events vs droppable 20Hz state snapshots
+    // Client outgoing queues; host uses per-peer queues inside PeerConn so 6+ phones never block each other
     private val reliableOut = Channel<Pair<Int, String>>(Channel.UNLIMITED)
     private val stateOut = Channel<String>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     var onMatchStartedByHost: ((LanStartPayload) -> Unit)? = null
     var onNetworkPacket: ((senderSlot: Int, msg: JSONObject) -> Unit)? = null
-    var onConnectionLostInMatch: (() -> Unit)? = null
+    var onConnectionLostInMatch: ((hostClosed: Boolean) -> Unit)? = null
 
     private data class PeerConn(
         val slot: Int,
         val socket: Socket,
-        val writer: PrintWriter,
+        val outStream: OutputStream,
         val writeLock: Any = Any(),
         @Volatile var clientId: String = "",
         @Volatile var lastSeenMs: Long = System.currentTimeMillis(),
         val replaced: AtomicBoolean = AtomicBoolean(false),
-        val leftCleanly: AtomicBoolean = AtomicBoolean(false)
-    )
-
-    init {
-        scope.launch {
-            for ((targetSlot, line) in reliableOut) {
-                dispatchLine(targetSlot, line)
+        val leftCleanly: AtomicBoolean = AtomicBoolean(false),
+        val reliableQueue: Channel<String> = Channel(Channel.UNLIMITED),
+        val stateQueue: Channel<String> = Channel(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST),
+        var reliableJob: Job? = null,
+        var stateJob: Job? = null
+    ) {
+        fun startWriters(scope: CoroutineScope) {
+            reliableJob = scope.launch(Dispatchers.IO) {
+                try {
+                    for (line in reliableQueue) {
+                        if (!sendLine(line)) break
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            stateJob = scope.launch(Dispatchers.IO) {
+                try {
+                    for (line in stateQueue) {
+                        if (!sendLine(line)) break
+                    }
+                } catch (_: Exception) {
+                }
             }
         }
-        scope.launch {
-            for (line in stateOut) {
-                dispatchLine(-1, line)
+
+        fun closeWriters() {
+            reliableJob?.cancel(); reliableJob = null
+            stateJob?.cancel(); stateJob = null
+            reliableQueue.close()
+            stateQueue.close()
+        }
+
+        fun sendLine(line: String): Boolean {
+            return try {
+                val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
+                synchronized(writeLock) {
+                    outStream.write(bytes)
+                    outStream.flush()
+                }
+                true
+            } catch (_: Exception) {
+                false
             }
         }
     }
 
-    private fun dispatchLine(targetSlot: Int, line: String) {
+    init {
+        scope.launch {
+            for ((targetSlot, line) in reliableOut) {
+                dispatchLine(targetSlot, line, isState = false)
+            }
+        }
+        scope.launch {
+            for (line in stateOut) {
+                dispatchLine(-1, line, isState = true)
+            }
+        }
+    }
+
+    private fun allActivePeers(): List<PeerConn> {
+        if (pendingPeers.isEmpty()) return peerMap.values.toList()
+        val seenSlots = HashSet<Int>()
+        val res = ArrayList<PeerConn>(peerMap.size + pendingPeers.size)
+        peerMap.values.forEach { p ->
+            if (seenSlots.add(p.slot)) res.add(p)
+        }
+        pendingPeers.forEach { p ->
+            if (seenSlots.add(p.slot)) res.add(p)
+        }
+        return res
+    }
+
+    private fun dispatchLine(targetSlot: Int, line: String, isState: Boolean) {
         val role = _state.value.role
         if (role == "host") {
-            hostPeers.forEach { peer ->
+            allActivePeers().forEach { peer ->
                 if (targetSlot < 0 || peer.slot == targetSlot) {
-                    runCatching {
-                        synchronized(peer.writeLock) {
-                            peer.writer.println(line)
-                        }
-                    }
+                    if (isState) peer.stateQueue.trySend(line) else peer.reliableQueue.trySend(line)
                 }
             }
         } else if (role == "client") {
-            val w = clientWriter ?: return
+            val os = clientOut ?: return
             runCatching {
+                val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
                 synchronized(clientWriteLock) {
-                    w.println(line)
+                    os.write(bytes)
+                    os.flush()
                 }
             }
         }
@@ -238,7 +308,7 @@ class LanManager(private val context: Context) {
         inMatch = false
         bindLocalIdentity(clientId, profile, loadout)
         val safeCfg = initialCfg.copy(
-            totalPlayers = initialCfg.totalPlayers.coerceIn(2, 9),
+            totalPlayers = initialCfg.totalPlayers.coerceIn(2, 12),
             numTeams = initialCfg.numTeams.coerceIn(2, 3)
         )
         val ip = findLocalIp()
@@ -249,6 +319,8 @@ class LanManager(private val context: Context) {
         localTeamPref = hostTeam
         localReadyFlag = true
         nextSlotCounter = 1
+        lastLaunchedMatchCfg = null
+        lastLaunchedSoloNoBots = false
 
         val hostMember = buildLocalMember(slot = 0, team = hostTeam, ready = true)
         _state.value = LanUiState(
@@ -282,9 +354,10 @@ class LanManager(private val context: Context) {
                     val sock = ss.accept()
                     runCatching { sock.tcpNoDelay = true }
                     val slot = nextSlotCounter++
-                    val writer = PrintWriter(sock.getOutputStream(), true)
-                    val peer = PeerConn(slot = slot, socket = sock, writer = writer)
-                    hostPeers.add(peer)
+                    val out = BufferedOutputStream(sock.getOutputStream(), 8192)
+                    val peer = PeerConn(slot = slot, socket = sock, outStream = out)
+                    peer.startWriters(scope)
+                    pendingPeers.add(peer)
                     launch { listenPeer(peer) }
                 }
             } catch (e: Exception) {
@@ -358,7 +431,8 @@ class LanManager(private val context: Context) {
         clientHeartbeatJob?.cancel()
         runCatching { clientSocket?.close() }
         clientSocket = null
-        clientWriter = null
+        clientOut = null
+        lastStartedSeed = -1L
 
         _state.value = _state.value.copy(
             active = true,
@@ -378,8 +452,7 @@ class LanManager(private val context: Context) {
                     sock.tcpNoDelay = true
                     sock.connect(InetSocketAddress(ip, port), 4500)
                     clientSocket = sock
-                    val writer = PrintWriter(sock.getOutputStream(), true)
-                    clientWriter = writer
+                    clientOut = BufferedOutputStream(sock.getOutputStream(), 8192)
                     lastHostHeardMs = System.currentTimeMillis()
                     attempt = 0
 
@@ -403,7 +476,7 @@ class LanManager(private val context: Context) {
                 } catch (e: Exception) {
                     runCatching { clientSocket?.close() }
                     clientSocket = null
-                    clientWriter = null
+                    clientOut = null
                     clientHeartbeatJob?.cancel()
                     if (manualDisconnect || _state.value.role != "client") break
                     attempt++
@@ -413,7 +486,7 @@ class LanManager(private val context: Context) {
                             statusText = "Connexion perdue avec l'hôte",
                             errorText = "Micro-coupure Wi-Fi ou hôte injoignable (${e.message ?: "timeout"})"
                         )
-                        if (inMatch) onConnectionLostInMatch?.invoke()
+                        if (inMatch) onConnectionLostInMatch?.invoke(false)
                         break
                     }
                     _state.value = _state.value.copy(
@@ -433,7 +506,7 @@ class LanManager(private val context: Context) {
             while (isActive && !manualDisconnect && _state.value.role == "client") {
                 delay(HEARTBEAT_INTERVAL_MS)
                 val now = System.currentTimeMillis()
-                if (now - lastHostHeardMs > HEARTBEAT_TIMEOUT_MS + 1000L) {
+                if (now - lastHostHeardMs > HEARTBEAT_TIMEOUT_MS + 2500L) {
                     // Force socket close so reader loop triggers immediate reconnect
                     runCatching { clientSocket?.close() }
                     break
@@ -454,13 +527,19 @@ class LanManager(private val context: Context) {
         if (st.role != "host") return
         val next = transform(st.roomCfg)
         val nT = next.numTeams.coerceIn(2, 3)
+        val switchedToTeam = st.roomCfg.teamMode == 0 && next.teamMode == 1
         val updatedRoster = synchronized(rosterLock) {
             st.roster.mapIndexed { idx, m ->
-                val clampedTeam = if (next.teamMode == 1) m.team.coerceIn(0, nT - 1) else 0
-                if (m.slot == 0 && next.teamMode == 1 && next.myTeam in 0 until nT) {
+                val clampedTeam = when {
+                    next.teamMode != 1 -> 0
+                    switchedToTeam -> idx % nT
+                    else -> m.team.coerceIn(0, nT - 1)
+                }
+                if (m.slot == 0 && next.teamMode == 1 && next.myTeam in 0 until nT && !switchedToTeam) {
                     localTeamPref = next.myTeam
                     m.copy(team = next.myTeam)
                 } else {
+                    if (m.slot == 0) localTeamPref = clampedTeam
                     m.copy(team = clampedTeam)
                 }
             }
@@ -553,11 +632,18 @@ class LanManager(private val context: Context) {
         val st = _state.value
         if (st.role != "host") return
         if (st.roster.size < 2 || !st.allReady) return
+        dispatchMatchStartFromHost(st.roomCfg, st.roster, st.soloNoBots)
+    }
 
+    private fun dispatchMatchStartFromHost(
+        cfg: MatchConfig,
+        humans: List<LanRosterMember>,
+        soloNoBots: Boolean
+    ) {
         val seed = System.currentTimeMillis()
-        val humans = st.roster
-        val cfg = st.roomCfg
-        val bots = buildBotsForRoom(cfg, humans, st.soloNoBots, seed)
+        lastLaunchedMatchCfg = cfg
+        lastLaunchedSoloNoBots = soloNoBots
+        val bots = buildBotsForRoom(cfg, humans, soloNoBots, seed)
         val payload = LanStartPayload(
             seed = seed,
             matchCfg = cfg,
@@ -567,10 +653,131 @@ class LanManager(private val context: Context) {
             isHost = true
         )
 
-        val pkt = serializeStartMatch(payload)
-        broadcastControlFromHost(pkt)
+        val pktLine = serializeStartMatch(payload).toString()
         inMatch = true
+        _state.value = _state.value.copy(rematch = LanRematchState())
+
+        val acceptedCids = humans.map { it.clientId }.toHashSet()
+        val now = System.currentTimeMillis()
+        val targetPeers = peerMap.values.filter { it.clientId in acceptedCids }
+        targetPeers.forEach { peer ->
+            peer.lastSeenMs = now
+            peer.reliableQueue.trySend(pktLine)
+        }
         onMatchStartedByHost?.invoke(payload)
+    }
+
+    fun proposeOrVoteRematch(accept: Boolean) {
+        val st = _state.value
+        if (!st.active) return
+        if (st.role == "client") {
+            if (!st.rematch.active) {
+                if (accept) {
+                    sendControlPacket(JSONObject().apply {
+                        put("t", "rematch_propose")
+                        put("cid", localCid)
+                    })
+                }
+            } else {
+                sendControlPacket(JSONObject().apply {
+                    put("t", "rematch_vote")
+                    put("cid", localCid)
+                    put("accept", accept)
+                })
+            }
+            return
+        }
+        if (st.role != "host") return
+        synchronized(rosterLock) {
+            val cur = _state.value
+            if (!cur.rematch.active) {
+                if (!accept) return
+                val participants = cur.roster
+                if (participants.size < 2) return
+                val votes = participants.associate { m ->
+                    m.clientId to (if (m.clientId == localCid) true else null)
+                }
+                val rm = LanRematchState(
+                    active = true,
+                    proposerCid = localCid,
+                    proposerName = localProfile.name.take(16).ifBlank { "Hôte" },
+                    participants = participants,
+                    votes = votes
+                )
+                _state.value = cur.copy(rematch = rm)
+                broadcastRematchState()
+            } else {
+                val updatedVotes = cur.rematch.votes.toMutableMap()
+                updatedVotes[localCid] = accept
+                _state.value = cur.copy(rematch = cur.rematch.copy(votes = updatedVotes))
+                broadcastRematchState()
+                evaluateRematchLocked()
+            }
+        }
+    }
+
+    fun forceLaunchRematch() {
+        val st = _state.value
+        if (st.role != "host" || !st.rematch.active) return
+        val accepted: List<LanRosterMember>
+        val cfg: MatchConfig
+        val soloNB: Boolean
+        synchronized(rosterLock) {
+            val cur = _state.value
+            val rm = cur.rematch
+            if (!rm.active) return
+            accepted = cur.roster.filter { rm.votes[it.clientId] == true }
+            if (accepted.size < 2 || accepted.none { it.clientId == localCid }) return
+            cfg = lastLaunchedMatchCfg ?: cur.roomCfg
+            soloNB = lastLaunchedSoloNoBots
+        }
+        dispatchMatchStartFromHost(cfg, accepted, soloNB)
+    }
+
+    private fun evaluateRematchLocked() {
+        val cur = _state.value
+        val rm = cur.rematch
+        if (!rm.active) return
+        val liveRoster = cur.roster
+        val liveCids = liveRoster.map { it.clientId }.toHashSet()
+        val filteredVotes = rm.votes.filterKeys { it in liveCids }
+        val updatedRm = rm.copy(participants = liveRoster, votes = filteredVotes)
+        _state.value = cur.copy(rematch = updatedRm)
+
+        val pending = liveRoster.count { filteredVotes[it.clientId] == null }
+        val accepted = liveRoster.filter { filteredVotes[it.clientId] == true }
+        val hostAccepted = filteredVotes[localCid] == true
+        if (pending == 0 && accepted.size >= 2 && hostAccepted) {
+            val cfg = lastLaunchedMatchCfg ?: cur.roomCfg
+            val soloNB = lastLaunchedSoloNoBots
+            dispatchMatchStartFromHost(cfg, accepted, soloNB)
+        } else if (pending == 0 && accepted.size < 2) {
+            _state.value = _state.value.copy(rematch = LanRematchState())
+            broadcastRematchState()
+        }
+    }
+
+    private fun broadcastRematchState() {
+        val rm = _state.value.rematch
+        val pkt = JSONObject().apply {
+            put("t", "rematch_state")
+            put("active", rm.active)
+            put("pCid", rm.proposerCid)
+            put("pName", rm.proposerName)
+            put("parts", JSONArray().apply {
+                rm.participants.forEach { put(memberToJson(it)) }
+            })
+            put("votes", JSONObject().apply {
+                rm.votes.forEach { (k, v) ->
+                    when (v) {
+                        true -> put(k, 1)
+                        false -> put(k, 0)
+                        null -> put(k, -1)
+                    }
+                }
+            })
+        }
+        broadcastControlFromHost(pkt)
     }
 
     private fun buildBotsForRoom(
@@ -583,7 +790,7 @@ class LanManager(private val context: Context) {
         if (cfg.teamMode == 1) {
             val nT = cfg.numTeams.coerceIn(2, 3)
             for (t in 0 until nT) {
-                val targetSz = cfg.teamSizes.getOrElse(t) { 2 }.coerceIn(1, 4)
+                val targetSz = cfg.teamSizes.getOrElse(t) { 2 }.coerceIn(1, 6)
                 val humanInTeam = humans.count { it.team == t }
                 val fill = (targetSz - humanInTeam).coerceAtLeast(0)
                 repeat(fill) { botTeams.add(t) }
@@ -666,7 +873,8 @@ class LanManager(private val context: Context) {
             startWeapon = safeLd.startWeapon,
             meleeWeapon = safeLd.meleeWeapon,
             dualPistol = safeLd.dualPistol,
-            nades = safeLd.nades
+            nades = safeLd.nades,
+            extraWeapons = safeLd.extraWeapons
         )
     }
 
@@ -679,19 +887,43 @@ class LanManager(private val context: Context) {
                 val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
                 when (val t = msg.optString("t")) {
                     "hello", "player_update" -> {
-                        val incomingCid = msg.optString("cid", "").ifBlank { "anon_${peer.slot}" }
-                        peer.clientId = incomingCid
-                        // Deduplicate if an old stale PeerConn existed with the same clientId
-                        if (t == "hello") {
-                            hostPeers.filter { it !== peer && it.clientId == incomingCid }.forEach { oldPeer ->
-                                oldPeer.replaced.set(true)
-                                hostPeers.remove(oldPeer)
-                                runCatching { oldPeer.socket.close() }
+                        val rawCid = msg.optString("cid", "").ifBlank { "anon_${peer.slot}" }
+                        val effectiveCid = if (peer.clientId.isNotBlank() && t == "player_update") {
+                            peer.clientId
+                        } else {
+                            synchronized(rosterLock) {
+                                val existingPeer = peerMap[rawCid]
+                                val oldIp = existingPeer?.socket?.inetAddress?.hostAddress
+                                val newIp = peer.socket.inetAddress?.hostAddress
+                                when {
+                                    existingPeer != null && existingPeer !== peer && (oldIp == null || newIp == null || oldIp == newIp) -> {
+                                        // Same device reconnecting: replace stale socket cleanly
+                                        existingPeer.replaced.set(true)
+                                        peerMap.remove(rawCid, existingPeer)
+                                        runCatching { existingPeer.socket.close() }
+                                        rawCid
+                                    }
+                                    (existingPeer != null && existingPeer !== peer) || rawCid == localCid -> {
+                                        // Different physical phone sharing same clientId (backup/clone): disambiguate instead of kicking
+                                        val disambiguated = "${rawCid}_s${peer.slot}"
+                                        peer.sendLine(JSONObject().apply {
+                                            put("t", "assigned_cid")
+                                            put("cid", disambiguated)
+                                        }.toString())
+                                        disambiguated
+                                    }
+                                    else -> rawCid
+                                }
                             }
                         }
+
+                        peer.clientId = effectiveCid
+                        pendingPeers.remove(peer)
+                        peerMap[effectiveCid] = peer
+
                         synchronized(rosterLock) {
                             val st = _state.value
-                            val existing = st.roster.firstOrNull { it.clientId == incomingCid }
+                            val existing = st.roster.firstOrNull { it.clientId == effectiveCid }
                             val nT = st.roomCfg.numTeams.coerceIn(2, 3)
                             val assignedTeam = if (st.roomCfg.teamMode == 1) {
                                 if (t == "hello" && existing == null) {
@@ -704,9 +936,9 @@ class LanManager(private val context: Context) {
                                 }
                             } else 0
 
-                            val member = jsonToMember(msg, slotOverride = existing?.slot ?: peer.slot, cidOverride = incomingCid)
+                            val member = jsonToMember(msg, slotOverride = existing?.slot ?: peer.slot, cidOverride = effectiveCid)
                                 .copy(team = assignedTeam)
-                            val updatedRoster = st.roster.filter { it.clientId != incomingCid } + member
+                            val updatedRoster = st.roster.filter { it.clientId != effectiveCid } + member
                             val sortedRoster = updatedRoster.sortedBy { it.slot }
                             _state.value = st.copy(
                                 roster = sortedRoster,
@@ -715,6 +947,48 @@ class LanManager(private val context: Context) {
                         }
                         broadcastRoomConfig(targetSlot = peer.slot)
                         broadcastRoster()
+                    }
+                    "rematch_propose" -> {
+                        val cid = peer.clientId.ifBlank { msg.optString("cid", "") }
+                        synchronized(rosterLock) {
+                            val cur = _state.value
+                            if (cur.roster.size >= 2) {
+                                if (!cur.rematch.active) {
+                                    val proposer = cur.roster.firstOrNull { it.clientId == cid }
+                                    val votes = cur.roster.associate { m ->
+                                        m.clientId to (if (m.clientId == cid) true else null)
+                                    }
+                                    val rm = LanRematchState(
+                                        active = true,
+                                        proposerCid = cid,
+                                        proposerName = proposer?.name ?: "Un joueur",
+                                        participants = cur.roster,
+                                        votes = votes
+                                    )
+                                    _state.value = cur.copy(rematch = rm)
+                                } else {
+                                    val updatedVotes = cur.rematch.votes.toMutableMap()
+                                    updatedVotes[cid] = true
+                                    _state.value = cur.copy(rematch = cur.rematch.copy(votes = updatedVotes))
+                                }
+                                broadcastRematchState()
+                                evaluateRematchLocked()
+                            }
+                        }
+                    }
+                    "rematch_vote" -> {
+                        val cid = peer.clientId.ifBlank { msg.optString("cid", "") }
+                        val accept = msg.optBoolean("accept", false)
+                        synchronized(rosterLock) {
+                            val cur = _state.value
+                            if (cur.rematch.active) {
+                                val updatedVotes = cur.rematch.votes.toMutableMap()
+                                updatedVotes[cid] = accept
+                                _state.value = cur.copy(rematch = cur.rematch.copy(votes = updatedVotes))
+                                broadcastRematchState()
+                                evaluateRematchLocked()
+                            }
+                        }
                     }
                     "pong", "ping" -> {
                         if (t == "ping") {
@@ -732,31 +1006,37 @@ class LanManager(private val context: Context) {
             }
         } catch (_: Exception) {
         } finally {
-            hostPeers.remove(peer)
-            if (!peer.replaced.get()) {
-                val cid = peer.clientId
-                if (cid.isNotBlank()) {
-                    synchronized(rosterLock) {
-                        val st = _state.value
-                        val stillConnected = hostPeers.any { it.clientId == cid }
-                        if (!stillConnected) {
-                            val updated = st.roster.filter { it.clientId != cid }
-                            _state.value = st.copy(
-                                roster = updated,
-                                allReady = updated.isNotEmpty() && updated.all { it.ready }
-                            )
+            pendingPeers.remove(peer)
+            val cid = peer.clientId
+            if (cid.isNotBlank()) {
+                peerMap.remove(cid, peer)
+            }
+            if (!peer.replaced.get() && cid.isNotBlank()) {
+                synchronized(rosterLock) {
+                    val st = _state.value
+                    val stillConnected = peerMap.containsKey(cid)
+                    if (!stillConnected) {
+                        val updated = st.roster.filter { it.clientId != cid }
+                        _state.value = st.copy(
+                            roster = updated,
+                            allReady = updated.isNotEmpty() && updated.all { it.ready }
+                        )
+                        if (st.rematch.active) {
+                            broadcastRematchState()
+                            evaluateRematchLocked()
                         }
                     }
-                    broadcastRoster()
-                    if (inMatch) {
-                        onNetworkPacket?.invoke(peer.slot, JSONObject().apply {
-                            put("t", "peer_left")
-                            put("slot", peer.slot)
-                            put("cid", cid)
-                        })
-                    }
+                }
+                broadcastRoster()
+                if (inMatch) {
+                    onNetworkPacket?.invoke(peer.slot, JSONObject().apply {
+                        put("t", "peer_left")
+                        put("slot", peer.slot)
+                        put("cid", cid)
+                    })
                 }
             }
+            peer.closeWriters()
             runCatching { peer.socket.close() }
         }
     }
@@ -773,22 +1053,21 @@ class LanManager(private val context: Context) {
                 }.toString()
 
                 val timedOut = ArrayList<PeerConn>()
-                for (peer in hostPeers) {
+                for (peer in peerMap.values.toList()) {
                     if (now - peer.lastSeenMs > HEARTBEAT_TIMEOUT_MS) {
                         timedOut.add(peer)
                     } else {
-                        runCatching {
-                            synchronized(peer.writeLock) {
-                                peer.writer.println(pingLine)
-                            }
-                        }
+                        peer.reliableQueue.trySend(pingLine)
                     }
                 }
                 if (timedOut.isNotEmpty()) {
                     timedOut.forEach { p ->
-                        hostPeers.remove(p)
-                        runCatching { p.socket.close() }
                         val cid = p.clientId
+                        if (cid.isNotBlank()) {
+                            peerMap.remove(cid, p)
+                        }
+                        p.closeWriters()
+                        runCatching { p.socket.close() }
                         if (cid.isNotBlank()) {
                             synchronized(rosterLock) {
                                 val st = _state.value
@@ -797,6 +1076,17 @@ class LanManager(private val context: Context) {
                                     roster = updated,
                                     allReady = updated.isNotEmpty() && updated.all { it.ready }
                                 )
+                                if (st.rematch.active) {
+                                    broadcastRematchState()
+                                    evaluateRematchLocked()
+                                }
+                            }
+                            if (inMatch) {
+                                onNetworkPacket?.invoke(p.slot, JSONObject().apply {
+                                    put("t", "peer_left")
+                                    put("slot", p.slot)
+                                    put("cid", cid)
+                                })
                             }
                         }
                     }
@@ -836,7 +1126,7 @@ class LanManager(private val context: Context) {
         if (excludeSlot < 0) {
             reliableOut.trySend(-1 to str)
         } else {
-            hostPeers.forEach { p ->
+            peerMap.values.forEach { p ->
                 if (p.slot != excludeSlot) reliableOut.trySend(p.slot to str)
             }
         }
@@ -844,6 +1134,13 @@ class LanManager(private val context: Context) {
 
     private fun handleIncomingOnClient(msg: JSONObject) {
         when (msg.optString("t")) {
+            "assigned_cid" -> {
+                val newCid = msg.optString("cid", "").trim()
+                if (newCid.isNotBlank() && newCid != localCid) {
+                    localCid = newCid
+                    _state.value = _state.value.copy(localClientId = newCid)
+                }
+            }
             "ping" -> {
                 sendControlPacket(JSONObject().apply {
                     put("t", "pong")
@@ -857,10 +1154,44 @@ class LanManager(private val context: Context) {
                 _state.value = _state.value.copy(
                     connStatus = LanConnectionStatus.LOST,
                     statusText = "L'hôte a fermé la salle",
-                    errorText = "La salle LAN a été fermée par l'hôte"
+                    errorText = "La salle LAN a été fermée par l'hôte",
+                    rematch = LanRematchState()
                 )
                 runCatching { clientSocket?.close() }
-                if (inMatch) onConnectionLostInMatch?.invoke()
+                if (inMatch) onConnectionLostInMatch?.invoke(true)
+            }
+            "rematch_state" -> {
+                val active = msg.optBoolean("active", false)
+                if (!active) {
+                    _state.value = _state.value.copy(rematch = LanRematchState())
+                } else {
+                    val pCid = msg.optString("pCid", "")
+                    val pName = msg.optString("pName", "Un joueur")
+                    val pArr = msg.optJSONArray("parts")
+                    val parts = if (pArr != null) {
+                        (0 until pArr.length()).mapNotNull { i -> pArr.optJSONObject(i)?.let { jsonToMember(it) } }
+                    } else _state.value.roster
+                    val vObj = msg.optJSONObject("votes")
+                    val votes = LinkedHashMap<String, Boolean?>()
+                    if (vObj != null) {
+                        for (m in parts) {
+                            votes[m.clientId] = when (vObj.optInt(m.clientId, -1)) {
+                                1 -> true
+                                0 -> false
+                                else -> null
+                            }
+                        }
+                    }
+                    _state.value = _state.value.copy(
+                        rematch = LanRematchState(
+                            active = true,
+                            proposerCid = pCid,
+                            proposerName = pName,
+                            participants = parts,
+                            votes = votes
+                        )
+                    )
+                }
             }
             "room_cfg" -> {
                 val cfgObj = msg.optJSONObject("cfg") ?: return
@@ -886,6 +1217,8 @@ class LanManager(private val context: Context) {
             }
             "start_match" -> {
                 val seed = msg.optLong("seed", 1L)
+                if (inMatch && lastStartedSeed == seed) return
+                lastStartedSeed = seed
                 val cfgObj = msg.optJSONObject("cfg")
                 val cfg = if (cfgObj != null) jsonToMatchCfg(cfgObj) else _state.value.roomCfg
                 val hArr = msg.optJSONArray("humans")
@@ -902,6 +1235,7 @@ class LanManager(private val context: Context) {
                 } else emptyList()
 
                 inMatch = true
+                _state.value = _state.value.copy(rematch = LanRematchState())
                 onMatchStartedByHost?.invoke(
                     LanStartPayload(
                         seed = seed,
@@ -1230,27 +1564,24 @@ class LanManager(private val context: Context) {
     fun stopAll(sendLeave: Boolean = false) {
         manualDisconnect = true
         inMatch = false
+        lastStartedSeed = -1L
         if (sendLeave) {
             val curRole = _state.value.role
-            if (curRole == "client" && clientWriter != null) {
+            if (curRole == "client" && clientOut != null) {
                 runCatching {
+                    val bytes = (JSONObject().apply {
+                        put("t", "leave")
+                        put("cid", localCid)
+                    }.toString() + "\n").toByteArray(Charsets.UTF_8)
                     synchronized(clientWriteLock) {
-                        clientWriter?.println(JSONObject().apply {
-                            put("t", "leave")
-                            put("cid", localCid)
-                        }.toString())
-                        clientWriter?.flush()
+                        clientOut?.write(bytes)
+                        clientOut?.flush()
                     }
                 }
-            } else if (curRole == "host" && hostPeers.isNotEmpty()) {
+            } else if (curRole == "host" && (peerMap.isNotEmpty() || pendingPeers.isNotEmpty())) {
                 val closedMsg = JSONObject().apply { put("t", "host_closed") }.toString()
-                hostPeers.forEach { peer ->
-                    runCatching {
-                        synchronized(peer.writeLock) {
-                            peer.writer.println(closedMsg)
-                            peer.writer.flush()
-                        }
-                    }
+                allActivePeers().forEach { peer ->
+                    peer.sendLine(closedMsg)
                 }
             }
         }
@@ -1265,12 +1596,15 @@ class LanManager(private val context: Context) {
         runCatching { clientSocket?.close() }; clientSocket = null
         runCatching { udpBeaconSocket?.close() }; udpBeaconSocket = null
         runCatching { udpListenSocket?.close() }; udpListenSocket = null
-        clientWriter = null
-        hostPeers.forEach {
+        clientOut = null
+        allActivePeers().forEach {
             it.replaced.set(true)
+            it.closeWriters()
             runCatching { it.socket.close() }
         }
-        hostPeers.clear()
+        peerMap.clear()
+        pendingPeers.clear()
+        _state.value = _state.value.copy(rematch = LanRematchState())
         regListener?.let { runCatching { nsdManager?.unregisterService(it) } }; regListener = null
         discListener?.let { runCatching { nsdManager?.stopServiceDiscovery(it) } }; discListener = null
         releaseMulticastLock()
@@ -1360,11 +1694,11 @@ class LanManager(private val context: Context) {
     private fun jsonToMatchCfg(o: JSONObject): MatchConfig {
         val tsArr = o.optJSONArray("ts")
         val sizes = if (tsArr != null && tsArr.length() == 3) {
-            listOf(tsArr.getInt(0).coerceIn(1, 4), tsArr.getInt(1).coerceIn(1, 4), tsArr.getInt(2).coerceIn(1, 4))
+            listOf(tsArr.getInt(0).coerceIn(1, 6), tsArr.getInt(1).coerceIn(1, 6), tsArr.getInt(2).coerceIn(1, 6))
         } else listOf(2, 2, 2)
         return MatchConfig(
             mapIndex = o.optInt("map", 0).coerceIn(0, GameCatalog.MAPS.lastIndex),
-            totalPlayers = o.optInt("tp", 6).coerceIn(2, 9),
+            totalPlayers = o.optInt("tp", 6).coerceIn(2, 12),
             teamMode = o.optInt("tm", 0).coerceIn(0, 1),
             lives = o.optInt("lv", 1),
             timeLimitSec = o.optInt("tl", 0),
@@ -1393,6 +1727,7 @@ class LanManager(private val context: Context) {
         put("mw", m.meleeWeapon)
         put("dual", m.dualPistol)
         put("nades", JSONArray(m.nades))
+        put("xw", JSONArray(m.extraWeapons))
         put("look", JSONObject().apply {
             m.look.top?.let { put("top", it) }
             m.look.bottom?.let { put("bottom", it) }
@@ -1421,6 +1756,11 @@ class LanManager(private val context: Context) {
                 nArr.optInt(idx, 1).coerceIn(0, GameCatalog.GRENADES.lastIndex)
             }
         } else listOf(1, 1, 1)
+        val xwArr = o.optJSONArray("xw")
+        val extraW = (0..2).map { idx ->
+            val raw = xwArr?.optInt(idx, -1) ?: -1
+            if (raw < 0) -1 else raw.coerceIn(0, GameCatalog.WEAPON_STATS.lastIndex)
+        }
         val level = o.optInt("lv", 1).coerceAtLeast(1)
         val rawStart = o.optInt("sw", 8)
         val rawMelee = o.optInt("mw", 14)
@@ -1432,7 +1772,8 @@ class LanManager(private val context: Context) {
                 charIndex = o.optInt("ch", 0).coerceIn(0, GameCatalog.CHAR_MODELS.lastIndex),
                 look = look,
                 dualPistol = o.optBoolean("dual", false),
-                nades = nades
+                nades = nades,
+                extraWeapons = extraW
             ),
             level
         )
@@ -1449,7 +1790,8 @@ class LanManager(private val context: Context) {
             startWeapon = sanitized.startWeapon,
             meleeWeapon = sanitized.meleeWeapon,
             dualPistol = sanitized.dualPistol,
-            nades = sanitized.nades
+            nades = sanitized.nades,
+            extraWeapons = sanitized.extraWeapons
         )
     }
 
