@@ -75,6 +75,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     private var simLoopJob: Job? = null
     private val clientId: String
+    @Volatile private var pendingInstallApkFile: File? = null
 
     init {
         val loaded = storage.load()
@@ -480,13 +481,22 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             json.optString("downloadUrl", ""),
             json.optString("url", "")
         ).firstOrNull { it.isNotBlank() }.orEmpty()
-        val chosenUrl = if (!preferAndroid14 && compatUrl.isNotBlank()) compatUrl else mainUrl
+        val defaultMainUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/download/latest/AreneRoyale-Android14-arm64.apk"
+        val defaultCompatUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/download/latest/AreneRoyale-Universal-32bit-Compat.apk"
+        val chosenUrl = when {
+            !preferAndroid14 && compatUrl.isNotBlank() -> compatUrl
+            mainUrl.isNotBlank() -> mainUrl
+            compatUrl.isNotBlank() -> compatUrl
+            !preferAndroid14 -> defaultCompatUrl
+            else -> defaultMainUrl
+        }
         val chosenName = when {
             chosenUrl.endsWith(".apk", ignoreCase = true) -> chosenUrl.substringAfterLast('/')
             ver.isNotBlank() -> "AreneRoyale-v$ver.apk"
             else -> "AreneRoyale-update.apk"
         }
         val releaseUrl = json.optString("releaseUrl", "")
+            .ifBlank { "https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/latest" }
         return RemoteUpdateCandidate(
             version = ver,
             build = build,
@@ -498,17 +508,9 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    private fun fetchVersionJsonCandidate(timeoutMs: Int): RemoteUpdateCandidate? {
-        val endpoints = listOf(
-            "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest/download/version.json",
-            "https://raw.githubusercontent.com/${BuildConfig.GITHUB_REPO}/main/version.json"
-        )
-        for (url in endpoints) {
-            val json = runCatching { fetchJsonNoStore(url, "application/json", timeoutMs) }.getOrNull() ?: continue
-            val parsed = parseVersionJsonObject(json)
-            if (parsed != null) return parsed
-        }
-        return null
+    private fun fetchVersionJsonEndpoint(endpoint: String, timeoutMs: Int): RemoteUpdateCandidate? {
+        val json = runCatching { fetchJsonNoStore(endpoint, "application/json", timeoutMs) }.getOrNull() ?: return null
+        return parseVersionJsonObject(json)
     }
 
     private fun fetchGitHubReleaseCandidate(timeoutMs: Int): RemoteUpdateCandidate? {
@@ -598,7 +600,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun checkForUpdates() = checkForUpdates(4500L)
+    fun checkForUpdates() = checkForUpdates(3000L)
 
     fun checkForUpdates(timeoutMs: Long) {
         val localVer = BuildConfig.VERSION_NAME
@@ -632,14 +634,37 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val perCallTimeout = (timeoutMs - 400L).coerceIn(2000L, 6000L).toInt()
+            val rawMainUrl = "https://raw.githubusercontent.com/${BuildConfig.GITHUB_REPO}/main/version.json"
+            val releaseJsonUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest/download/version.json"
+            val perCallTimeout = (timeoutMs - 250L).coerceIn(1200L, 4000L).toInt()
             val resolved = withTimeoutOrNull(timeoutMs) {
                 coroutineScope {
-                    val verJsonDef = async { fetchVersionJsonCandidate(perCallTimeout) }
-                    val releaseDef = async { fetchGitHubReleaseCandidate(perCallTimeout) }
-                    val verJson = verJsonDef.await()
-                    val release = releaseDef.await()
-                    if (verJson == null && release == null) {
+                    val startMs = System.currentTimeMillis()
+                    val rawMainDef = async {
+                        withTimeoutOrNull(perCallTimeout.toLong()) {
+                            fetchVersionJsonEndpoint(rawMainUrl, perCallTimeout)
+                        }
+                    }
+                    val releaseJsonDef = async {
+                        withTimeoutOrNull(perCallTimeout.toLong()) {
+                            fetchVersionJsonEndpoint(releaseJsonUrl, perCallTimeout)
+                        }
+                    }
+                    val rawMain = rawMainDef.await()
+                    val releaseJson = releaseJsonDef.await()
+                    var fallbackRelease: RemoteUpdateCandidate? = null
+                    if (rawMain == null && releaseJson == null) {
+                        val elapsed = System.currentTimeMillis() - startMs
+                        val rem = (timeoutMs - elapsed - 150L).toInt()
+                        if (rem >= 900) {
+                            fallbackRelease = withTimeoutOrNull(rem.toLong()) {
+                                fetchGitHubReleaseCandidate(rem)
+                            }
+                        }
+                    }
+
+                    val candidates = listOfNotNull(rawMain, releaseJson, fallbackRelease)
+                    if (candidates.isEmpty()) {
                         return@coroutineScope AppUpdateInfo(
                             status = UpdateCheckStatus.OFFLINE,
                             checked = true,
@@ -649,7 +674,6 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
 
-                    val candidates = listOfNotNull(verJson, release)
                     val primary = candidates.maxWithOrNull { a, b ->
                         val vc = compareVersions(a.version.ifBlank { "0" }, b.version.ifBlank { "0" })
                         if (vc != 0) vc
@@ -683,18 +707,18 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                             available = false,
                             currentVersion = localVer,
                             currentBuild = localBuild,
-                            latestVersion = localVer,
-                            latestBuild = localBuild
+                            latestVersion = bestVer,
+                            latestBuild = bestBuild
                         )
                     } else {
-                        val apkUrl = release?.apkUrl?.takeIf { it.isNotBlank() }
-                            ?: verJson?.apkUrl.orEmpty()
-                        val apkName = release?.apkName?.takeIf { it.isNotBlank() }
-                            ?: verJson?.apkName.orEmpty().ifBlank { "AreneRoyale-v$bestVer.apk" }
-                        val pageUrl = release?.releasePageUrl?.takeIf { it.isNotBlank() }
-                            ?: verJson?.releasePageUrl.orEmpty().ifBlank {
-                                "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest"
-                            }
+                        val apkUrl = primary.apkUrl.takeIf { it.isNotBlank() }
+                            ?: candidates.firstNotNullOfOrNull { it.apkUrl.takeIf { u -> u.isNotBlank() } }.orEmpty()
+                        val apkName = primary.apkName.takeIf { it.isNotBlank() }
+                            ?: candidates.firstNotNullOfOrNull { it.apkName.takeIf { n -> n.isNotBlank() } }
+                            ?: "AreneRoyale-v$bestVer.apk"
+                        val pageUrl = primary.releasePageUrl.takeIf { it.isNotBlank() }
+                            ?: candidates.firstNotNullOfOrNull { it.releasePageUrl.takeIf { p -> p.isNotBlank() } }
+                            ?: "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest"
                         AppUpdateInfo(
                             status = UpdateCheckStatus.UPDATE_AVAILABLE,
                             checked = true,
@@ -808,6 +832,10 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                     }
+                    if (!isValidApkZip(outFile)) {
+                        runCatching { outFile.delete() }
+                        error("APK invalide")
+                    }
                     outFile
                 } finally {
                     activeConn.disconnect()
@@ -821,18 +849,51 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Main) {
                     launchApkInstaller(context, apkFile)
                 }
-            }.onFailure {
+            }.onFailure { err ->
                 _uiState.update {
-                    it.copy(updateInfo = it.updateInfo.copy(downloading = false, downloadProgress = 0f, error = "Échec du téléchargement"))
+                    it.copy(
+                        updateInfo = it.updateInfo.copy(
+                            downloading = false,
+                            downloadProgress = 0f,
+                            error = if (err.message == "APK invalide") "Fichier APK invalide, réessayez" else "Échec du téléchargement"
+                        )
+                    )
                 }
             }
         }
     }
 
+    private fun isValidApkZip(file: File): Boolean {
+        if (!file.exists() || file.length() < 1_000_000L) return false
+        return runCatching {
+            file.inputStream().use { inp ->
+                val hdr = ByteArray(4)
+                inp.read(hdr) == 4 &&
+                    hdr[0] == 0x50.toByte() &&
+                    hdr[1] == 0x4B.toByte() &&
+                    hdr[2] == 0x03.toByte() &&
+                    hdr[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    fun resumePendingApkInstallIfAuthorized(context: Context) {
+        val pending = pendingInstallApkFile ?: return
+        if (!pending.exists()) {
+            pendingInstallApkFile = null
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = null
+            launchApkInstaller(context, pending)
+        }
+    }
+
     private fun launchApkInstaller(context: Context, apkFile: File) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = apkFile
             _uiState.update { st ->
-                st.copy(updateInfo = st.updateInfo.copy(error = "Autorisez les sources inconnues puis réappuyez"))
+                st.copy(updateInfo = st.updateInfo.copy(error = "Autorisez les sources inconnues pour continuer"))
             }
             runCatching {
                 val settingsIntent = Intent(
@@ -843,6 +904,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        pendingInstallApkFile = null
         runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
             val installIntent = Intent(Intent.ACTION_VIEW).apply {

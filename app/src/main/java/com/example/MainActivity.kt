@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
                             ready = ui.splashReady,
                             updateInfo = ui.updateInfo,
                             onUpdateClick = { viewModel.downloadAndInstallUpdate(this@MainActivity) },
+                            onRecheckUpdates = { viewModel.checkForUpdates(3000L) },
                             onTapPlay = viewModel::dismissSplash
                         )
                         AppScreen.LOBBY -> LobbyScreen(
@@ -181,6 +182,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         glView?.onResume()
+        viewModel.resumePendingApkInstallIfAuthorized(this)
     }
 
     override fun onPause() {

@@ -828,9 +828,9 @@ private fun SettingsVersionUpdateCard(
     val targetLabel = updateInfo.targetLabel()
     val (statusIcon, statusColor, statusLabel) = when (updateInfo.status) {
         UpdateCheckStatus.CHECKING -> Triple(Icons.Default.Refresh, AreneColors.CyanAccent, "Vérification des mises à jour…")
-        UpdateCheckStatus.UPDATE_AVAILABLE -> Triple(Icons.Default.SystemUpdate, AreneColors.GoldYellow, "Nouvelle version $targetLabel disponible")
-        UpdateCheckStatus.UP_TO_DATE -> Triple(Icons.Default.CheckCircle, Color(0xFF2EEA6C), "Vous êtes à jour · v$localVer")
-        UpdateCheckStatus.OFFLINE -> Triple(Icons.Default.CloudOff, Color(0xFFFFB74D), "Hors ligne · v$localVer")
+        UpdateCheckStatus.UPDATE_AVAILABLE -> Triple(Icons.Default.SystemUpdate, AreneColors.GoldYellow, "Nouvelle version ($targetLabel) disponible")
+        UpdateCheckStatus.UP_TO_DATE -> Triple(Icons.Default.CheckCircle, Color(0xFF2EEA6C), "Vous êtes à jour (v$localVer)")
+        UpdateCheckStatus.OFFLINE -> Triple(Icons.Default.CloudOff, Color(0xFFFFB74D), "Hors ligne (v$localVer)")
     }
     Column(
         modifier = Modifier
@@ -866,8 +866,8 @@ private fun SettingsVersionUpdateCard(
         if (updateInfo.available) {
             val btnLabel = when {
                 updateInfo.downloading -> "Téléchargement ${(updateInfo.downloadProgress * 100).toInt()}%"
-                updateInfo.error != null -> "Réessayer MAJ $targetLabel"
-                else -> "Mettre à jour vers $targetLabel"
+                updateInfo.error != null -> "Réessayer l'installation ($targetLabel)"
+                else -> "Installer la dernière version ($targetLabel)"
             }
             Button(
                 onClick = onUpdateClick,

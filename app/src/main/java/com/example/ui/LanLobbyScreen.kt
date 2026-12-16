@@ -5,20 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -27,11 +19,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wifi
@@ -58,6 +51,16 @@ import com.example.lan.LanConnectionStatus
 import com.example.lan.LanRosterMember
 import com.example.lan.LanUiState
 import com.example.lan.QrGenerator
+import kotlin.math.roundToInt
+
+private enum class LanRoomTab(val label: String, val tag: String) {
+    CHARACTER("Personnage", "lan_tab_character"),
+    OUTFIT("Tenue", "lan_tab_outfit"),
+    WEAPONS("Armes", "lan_tab_weapons"),
+    GRENADES("Grenades", "lan_tab_grenades"),
+    CONFIG("Configuration", "lan_tab_config"),
+    PLAYERS("Joueurs", "lan_tab_players")
+}
 
 @Composable
 fun LanScreen(
@@ -89,83 +92,101 @@ fun LanScreen(
     val ctx = LocalContext.current
     val avatarColor = Color((loadout.look.top ?: loadout.color) or 0xFF000000.toInt())
     var codeInput by remember { mutableStateOf("") }
-    var hostTab by remember { mutableIntStateOf(0) } // 0=Configuration, 1=Personnage, 2=QR/Code
-    var guestTab by remember { mutableIntStateOf(0) } // 0=Personnage, 1=Infos Partie
     var selectedPart by remember { mutableStateOf("top") }
-    var inspectSlotIdx by remember { mutableStateOf<Int?>(null) }
-    var inspectNadeId by remember { mutableStateOf<Int?>(null) }
-    var showLeftDrawer by remember { mutableStateOf(false) }
-    var showRightDrawer by remember { mutableStateOf(true) }
-    var showcaseZoom by remember { mutableFloatStateOf(3.15f) }
+    var targetGunSlot by remember { mutableIntStateOf(1) }
+    var focusedNadeId by remember { mutableIntStateOf(loadout.nades.firstOrNull() ?: 1) }
+    var inspectedWeapon by remember { mutableStateOf<WeaponStat?>(null) }
+    var isFull3DPreview by remember { mutableStateOf(false) }
+    var showcaseZoom by remember { mutableFloatStateOf(3.25f) }
 
     val isClientInRoom = lanState.role == "client" && (
         lanState.connStatus == LanConnectionStatus.CONNECTED ||
             (lanState.connStatus == LanConnectionStatus.RECONNECTING && lanState.roster.isNotEmpty())
         )
     val in3DRoom = (lanState.role == "host") || isClientInRoom
-    val isEditingPerso = in3DRoom && showRightDrawer && (
-        (lanState.role == "host" && hostTab == 1) ||
-            (lanState.role != "host" && guestTab == 0)
-        )
+    val isHost = lanState.role == "host"
 
-    LaunchedEffect(in3DRoom, showLeftDrawer, showRightDrawer, isEditingPerso, showcaseZoom) {
+    // Default tab when entering the room: Host starts on Configuration, Guest on Personnage
+    var activeTab by remember(lanState.role) {
+        mutableStateOf(if (lanState.role == "host") LanRoomTab.CONFIG else LanRoomTab.CHARACTER)
+    }
+
+    // Reset full 3D preview when leaving room
+    LaunchedEffect(in3DRoom) {
+        if (!in3DRoom) isFull3DPreview = false
+    }
+
+    // Keep 3D character framed in the unobstructed left viewport (or centered when full 3D preview)
+    LaunchedEffect(in3DRoom, isFull3DPreview, showcaseZoom) {
         if (in3DRoom) {
-            val offsetRight = when {
-                isEditingPerso && !showLeftDrawer -> 0.27f
-                showRightDrawer && !showLeftDrawer -> 0.21f
-                !showRightDrawer && showLeftDrawer -> -0.20f
-                showRightDrawer && showLeftDrawer -> 0.10f
-                else -> 0f
+            val offsetRight = if (isFull3DPreview) 0f else 0.56f
+            val effectiveZoom = if (isFull3DPreview) {
+                (showcaseZoom - 0.15f).coerceAtLeast(2.65f)
+            } else {
+                showcaseZoom
             }
-            val effectiveZoom = if (!showLeftDrawer && !showRightDrawer) {
-                (showcaseZoom - 0.18f).coerceAtLeast(2.65f)
-            } else showcaseZoom
             onUpdateShowcaseView(offsetRight, effectiveZoom)
         } else {
             onUpdateShowcaseView(0.24f, 3.8f)
         }
     }
 
-    Box(
+    inspectedWeapon?.let { w ->
+        WeaponDetailDialog(weapon = w, profileLevel = profile.level) {
+            inspectedWeapon = null
+        }
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .then(
-                if (!in3DRoom) {
-                    Modifier.background(Color(0xB80E0728))
-                } else {
-                    Modifier
-                }
+                if (!in3DRoom) Modifier.background(Color(0xB80E0728)) else Modifier
             )
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onOrbitCharacter(dragAmount.x * 0.01f)
-                }
-            }
+            .safeDrawingPadding()
     ) {
-        // Top Bar: Back + Status + Refresh/Reconnect + Drawer Toggles + Profile Rename Pill
+        // 1. Dedicated Top Header Bar (never overlapped by content below)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .background(Brush.verticalGradient(listOf(AreneColors.DeepViolet.copy(alpha = 0.90f), Color.Transparent)))
-                .statusBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .background(Brush.verticalGradient(listOf(AreneColors.DeepViolet.copy(alpha = 0.94f), AreneColors.DeepViolet.copy(alpha = 0.48f))))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 6.dp)
+                    .padding(end = 8.dp)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SlantedOptionButton("‹ Retour", false, "lan_back_button") { onBack() }
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(SlantedButtonShape(0.06f))
+                        .background(AreneColors.CardViolet)
+                        .border(1.2.dp, Color.White.copy(alpha = 0.35f), SlantedButtonShape(0.06f))
+                        .clickable { onBack() }
+                        .padding(horizontal = 13.dp, vertical = 10.dp)
+                        .testTag("lan_back_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "‹ Retour",
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 13.sp,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
+
                 Text(
                     text = when {
-                        lanState.role == "host" -> "LAN · HÔTE"
+                        isHost -> "LAN · HÔTE"
                         isClientInRoom -> "LAN · INVITÉ"
                         else -> "MULTIJOUEUR LAN"
                     },
@@ -176,56 +197,40 @@ fun LanScreen(
                     color = AreneColors.GoldYellow,
                     maxLines = 1
                 )
+
                 ConnectionStatusPill(lanState)
+
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 40.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(SlantedButtonShape(0.06f))
                         .background(AreneColors.CyanAccent.copy(alpha = 0.20f))
                         .border(1.2.dp, AreneColors.CyanAccent, SlantedButtonShape(0.06f))
                         .clickable(onClick = onRefreshReconnect)
-                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .padding(horizontal = 11.dp, vertical = 8.dp)
                         .testTag("lan_refresh_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Default.Refresh,
                             contentDescription = "Actualiser ou reconnecter",
                             tint = AreneColors.CyanAccent,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = if (lanState.role == "client" && (lanState.connStatus == LanConnectionStatus.LOST || lanState.connStatus == LanConnectionStatus.RECONNECTING)) "Reconnecter" else "Actualiser",
                             fontFamily = BarlowDisplayFont,
                             fontWeight = FontWeight.Black,
                             fontStyle = FontStyle.Italic,
-                            fontSize = 11.sp,
-                            color = AreneColors.CyanAccent
+                            fontSize = 12.sp,
+                            color = AreneColors.CyanAccent,
+                            maxLines = 1
                         )
                     }
-                }
-
-                if (in3DRoom) {
-                    val readyCount = lanState.roster.count { it.ready }
-                    DrawerToggleChip(
-                        label = "Salon (${lanState.roster.size} · $readyCount✓)",
-                        icon = Icons.Default.Group,
-                        active = showLeftDrawer,
-                        accent = AreneColors.GoldYellow,
-                        tag = "lan_toggle_left_drawer"
-                    ) { showLeftDrawer = !showLeftDrawer }
-
-                    DrawerToggleChip(
-                        label = if (lanState.role == "host") "Config / Perso" else "Perso / Équip.",
-                        icon = Icons.Default.Tune,
-                        active = showRightDrawer,
-                        accent = AreneColors.CyanAccent,
-                        tag = "lan_toggle_right_drawer"
-                    ) { showRightDrawer = !showRightDrawer }
                 }
             }
 
@@ -236,13 +241,13 @@ fun LanScreen(
             )
         }
 
-        // Body (inside safeDrawingPadding so camera cutouts & nav bars never clip)
+        // 2. Main Body Area (strictly below Top Bar -> zero top-bar collision)
         if (!in3DRoom) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .padding(top = 56.dp, start = 14.dp, end = 14.dp, bottom = 10.dp)
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 if (lanState.role == "menu") {
                     LanRoleMenuBody(
@@ -262,7 +267,6 @@ fun LanScreen(
                 }
             }
         } else {
-            val isHost = lanState.role == "host"
             val nHumans = lanState.roster.size
             val botsAdded = if (lanState.roomCfg.teamMode == 1) {
                 val nT = lanState.roomCfg.numTeams.coerceIn(2, 3)
@@ -277,34 +281,157 @@ fun LanScreen(
             val hasOtherPlayer = lanState.roster.size >= 2
             val canLaunch = hasOtherPlayer && lanState.allReady
 
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .padding(top = 52.dp, start = 8.dp, end = 8.dp, bottom = 8.dp)
-            ) {
-                val safeLeftWidth = minOf(212.dp, (maxWidth * 0.28f).coerceAtLeast(164.dp))
-                val targetRightWidth = if (isEditingPerso) {
-                    minOf(415.dp, (maxWidth * 0.54f).coerceAtLeast(276.dp))
-                } else {
-                    minOf(336.dp, (maxWidth * 0.44f).coerceAtLeast(240.dp))
-                }
-                val safeRightWidth by animateDpAsState(
-                    targetValue = targetRightWidth,
-                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-                    label = "lanRightDrawerWidth"
-                )
+            if (isFull3DPreview) {
+                // Full-screen unobstructed 3D inspection mode with single clean bottom control bar
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                onOrbitCharacter(dragAmount.x * 0.01f)
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.Bottom
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AreneColors.GoldYellow)
+                                    .clickable { isFull3DPreview = false }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("lan_preview_3d_toggle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Tune, contentDescription = "Ouvrir les onglets", tint = Color(0xFF1A0B4A), modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "Ouvrir menu",
+                                        fontFamily = BarlowDisplayFont,
+                                        fontWeight = FontWeight.Black,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = 13.sp,
+                                        color = Color(0xFF1A0B4A)
+                                    )
+                                }
+                            }
+                            SmallZoomButton(Icons.Default.ZoomIn, "Zoomer", "lan_zoom_in") {
+                                showcaseZoom = (showcaseZoom - 0.3f).coerceAtLeast(2.65f)
+                            }
+                            SmallZoomButton(Icons.Default.ZoomOut, "Dézoomer", "lan_zoom_out") {
+                                showcaseZoom = (showcaseZoom + 0.3f).coerceAtMost(4.8f)
+                            }
+                        }
 
-                // Floating Bottom-Left: Compact Rules Pill + 1-Tap 3D Preview Toggle + Zoom Controls + Quick Inventory Strip when Left Drawer is collapsed
-                if (!showLeftDrawer) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AreneColors.DeepViolet.copy(alpha = 0.88f))
+                                .border(1.2.dp, AreneColors.GoldYellow.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
+                                .padding(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = onToggleReady,
+                                shape = SlantedButtonShape(0.05f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (lanState.localReady) AreneColors.MagentaHot else AreneColors.HealthGreen,
+                                    contentColor = if (lanState.localReady) Color.White else Color(0xFF0A1F0E)
+                                ),
+                                modifier = Modifier.height(48.dp).testTag("lan_floating_ready_button")
+                            ) {
+                                Text(
+                                    text = if (lanState.localReady) "ANNULER" else "✓ PRÊT",
+                                    fontFamily = BarlowDisplayFont,
+                                    fontWeight = FontWeight.Black,
+                                    fontStyle = FontStyle.Italic,
+                                    fontSize = 14.sp
+                                )
+                            }
+                            if (isHost) {
+                                Button(
+                                    onClick = onLaunchMatch,
+                                    enabled = canLaunch,
+                                    shape = SlantedButtonShape(0.05f),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = AreneColors.GoldYellow,
+                                        contentColor = Color(0xFF1A0B4A),
+                                        disabledContainerColor = Color(0x44445566),
+                                        disabledContentColor = Color.White.copy(alpha = 0.45f)
+                                    ),
+                                    modifier = Modifier.height(48.dp).testTag("lan_floating_launch_button")
+                                ) {
+                                    Text(
+                                        text = "▶ LANCER ($readyCount/$nHumans)",
+                                        fontFamily = BarlowDisplayFont,
+                                        fontWeight = FontWeight.Black,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Split View: Unobstructed 3D Character Stage (Left ~36%) + Exclusive Single-Tab Panel (Right ~64%)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // LEFT STAGE: Live 3D Character + Compact Top Summary & Bottom Camera Controls (zero panel overlap)
                     Column(
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .widthIn(max = if (showRightDrawer) (maxWidth - safeRightWidth - 16.dp).coerceAtLeast(172.dp) else maxWidth * 0.64f),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                            .weight(0.36f)
+                            .fillMaxHeight()
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    onOrbitCharacter(dragAmount.x * 0.01f)
+                                }
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Subtle 3D orbit/zoom + 1-tap full-screen 3D preview helper bar
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            GuestCompactStatusStrip(cfg = lanState.roomCfg, soloNoBots = lanState.soloNoBots, humansCount = nHumans)
+                            Text(
+                                text = "Glissez pour tourner · $readyCount/$nHumans prêt(s)",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0x88090418))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -312,323 +439,245 @@ fun LanScreen(
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (!showRightDrawer) AreneColors.GoldYellow else Color(0xAA090418))
-                                    .border(
-                                        1.dp,
-                                        if (!showRightDrawer) AreneColors.GoldYellow else AreneColors.CyanAccent.copy(alpha = 0.55f),
-                                        RoundedCornerShape(8.dp)
-                                    )
-                                    .clickable { showRightDrawer = !showRightDrawer }
+                                    .background(Color(0xCC11092B))
+                                    .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                    .clickable { isFull3DPreview = true }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                     .testTag("lan_preview_3d_toggle"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = if (showRightDrawer) Icons.Default.Visibility else Icons.Default.Tune,
-                                        contentDescription = if (showRightDrawer) "Vue 3D plein écran" else "Ouvrir personnalisation",
-                                        tint = if (!showRightDrawer) Color(0xFF1A0B4A) else AreneColors.CyanAccent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    Icon(Icons.Default.Visibility, contentDescription = "Vue 3D plein écran", tint = AreneColors.CyanAccent, modifier = Modifier.size(16.dp))
                                     Text(
-                                        text = if (showRightDrawer) "Vue 3D" else "Perso",
+                                        text = "Vue 3D",
                                         fontFamily = BarlowDisplayFont,
                                         fontWeight = FontWeight.Black,
                                         fontStyle = FontStyle.Italic,
                                         fontSize = 11.sp,
-                                        color = if (!showRightDrawer) Color(0xFF1A0B4A) else Color.White
+                                        color = Color.White,
+                                        maxLines = 1
                                     )
                                 }
                             }
-                            SmallZoomButton(
-                                icon = Icons.Default.ZoomIn,
-                                desc = "Zoomer sur le personnage",
-                                tag = "lan_zoom_in"
-                            ) { showcaseZoom = (showcaseZoom - 0.3f).coerceAtLeast(2.65f) }
-                            SmallZoomButton(
-                                icon = Icons.Default.ZoomOut,
-                                desc = "Dézoomer le personnage",
-                                tag = "lan_zoom_out"
-                            ) { showcaseZoom = (showcaseZoom + 0.3f).coerceAtMost(4.8f) }
-                        }
-
-                        // Compact Read-Only Info strip for guest + Quick Weapon/Nade Dock
-                        if (!isHost) {
-                            GuestCompactStatusStrip(cfg = lanState.roomCfg, soloNoBots = lanState.soloNoBots, humansCount = nHumans)
-                        }
-                        LobbyInventoryDock(
-                            loadout = loadout,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(AreneColors.DeepViolet.copy(alpha = 0.72f))
-                                .border(1.dp, AreneColors.GoldYellow.copy(alpha = 0.32f), RoundedCornerShape(10.dp))
-                                .padding(6.dp),
-                            onInspectSlot = { inspectSlotIdx = it },
-                            onInspectNade = { inspectNadeId = it }
-                        )
-                    }
-                }
-
-                // Floating Bottom-Right Action Pill when Right Drawer is collapsed (Ready / Launch stays one tap away!)
-                if (!showRightDrawer) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(AreneColors.DeepViolet.copy(alpha = 0.86f))
-                            .border(1.2.dp, AreneColors.GoldYellow.copy(alpha = 0.48f), RoundedCornerShape(12.dp))
-                            .padding(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = onToggleReady,
-                            shape = SlantedButtonShape(0.05f),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (lanState.localReady) AreneColors.MagentaHot else AreneColors.HealthGreen,
-                                contentColor = if (lanState.localReady) Color.White else Color(0xFF0A1F0E)
-                            ),
-                            modifier = Modifier.height(48.dp).testTag("lan_floating_ready_button")
-                        ) {
-                            Text(
-                                text = if (lanState.localReady) "ANNULER" else "✓ PRÊT",
-                                fontFamily = BarlowDisplayFont,
-                                fontWeight = FontWeight.Black,
-                                fontStyle = FontStyle.Italic,
-                                fontSize = 14.sp
-                            )
-                        }
-                        if (isHost) {
-                            Button(
-                                onClick = onLaunchMatch,
-                                enabled = canLaunch,
-                                shape = SlantedButtonShape(0.05f),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = AreneColors.GoldYellow,
-                                    contentColor = Color(0xFF1A0B4A),
-                                    disabledContainerColor = Color(0x44445566),
-                                    disabledContentColor = Color.White.copy(alpha = 0.45f)
-                                ),
-                                modifier = Modifier.height(48.dp).testTag("lan_floating_launch_button")
-                            ) {
-                                Text(
-                                    text = "▶ LANCER ($readyCount/$nHumans)",
-                                    fontFamily = BarlowDisplayFont,
-                                    fontWeight = FontWeight.Black,
-                                    fontStyle = FontStyle.Italic,
-                                    fontSize = 14.sp
-                                )
+                            SmallZoomButton(Icons.Default.ZoomIn, "Zoomer sur le personnage", "lan_zoom_in") {
+                                showcaseZoom = (showcaseZoom - 0.3f).coerceAtLeast(2.65f)
+                            }
+                            SmallZoomButton(Icons.Default.ZoomOut, "Dézoomer le personnage", "lan_zoom_out") {
+                                showcaseZoom = (showcaseZoom + 0.3f).coerceAtMost(4.8f)
                             }
                         }
                     }
-                }
 
-                // Collapsible Left Drawer: Synchronized Player Roster + Lobby Inventory Dock
-                AnimatedVisibility(
-                    visible = showLeftDrawer,
-                    enter = slideInHorizontally(animationSpec = tween(220)) { -it } + fadeIn(tween(180)),
-                    exit = slideOutHorizontally(animationSpec = tween(200)) { -it } + fadeOut(tween(150)),
-                    modifier = Modifier.align(Alignment.TopStart)
-                ) {
+                    // RIGHT PANEL: 100% Exclusive Active Tab + Smooth Vertical Scroll + Pinned Ready/Launch Footer
                     Column(
                         modifier = Modifier
-                            .width(safeLeftWidth)
-                            .fillMaxHeight(),
-                        verticalArrangement = Arrangement.SpaceBetween
+                            .weight(0.64f)
+                            .widthIn(max = 600.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AreneColors.DeepViolet.copy(alpha = 0.88f))
+                            .border(
+                                1.5.dp,
+                                if (isHost) AreneColors.GoldYellow.copy(alpha = 0.55f) else AreneColors.CyanAccent.copy(alpha = 0.55f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        // Single Exclusive Tab Bar (Personnage · Tenue · Armes · Grenades · Configuration · Joueurs)
+                        val tabScroll = rememberScrollState()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(tabScroll),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LanRoomTab.entries.forEach { tab ->
+                                val selected = activeTab == tab
+                                val badgeLabel = if (tab == LanRoomTab.PLAYERS) "${tab.label} ($nHumans)" else tab.label
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clip(SlantedButtonShape(0.06f))
+                                        .background(if (selected) AreneColors.GoldYellow else AreneColors.CardViolet)
+                                        .border(
+                                            width = 1.2.dp,
+                                            color = if (selected) Color.White else Color.White.copy(alpha = 0.18f),
+                                            shape = SlantedButtonShape(0.06f)
+                                        )
+                                        .clickable { activeTab = tab }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .testTag(tab.tag),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = badgeLabel,
+                                        fontFamily = BarlowDisplayFont,
+                                        fontWeight = FontWeight.Black,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = 12.sp,
+                                        color = if (selected) Color(0xFF1A0B4A) else Color.White,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+
+                        // Active Tab Content (100% exclusive: all other panels unmounted, smooth vertical scroll)
+                        val panelScrollState = rememberScrollState()
+                        LaunchedEffect(activeTab) {
+                            panelScrollState.scrollTo(0)
+                        }
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .heightIn(max = 216.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(AreneColors.DeepViolet.copy(alpha = 0.78f))
-                                .border(1.2.dp, AreneColors.GoldYellow.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                .weight(1f)
+                                .verticalScroll(panelScrollState)
+                                .padding(end = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val rosterTitle = if (isHost) {
-                                    "SALON ($nHumans j. · +$botsAdded bot${if (botsAdded > 1) "s" else ""})"
-                                } else {
-                                    "JOUEURS ($nHumans)"
-                                }
-                                SectionLabel(rosterTitle)
-                                IconButton(
-                                    onClick = { showLeftDrawer = false },
-                                    modifier = Modifier.size(48.dp).testTag("lan_collapse_left_drawer")
-                                ) {
-                                    Icon(Icons.Default.ChevronLeft, contentDescription = "Replier le salon", tint = AreneColors.GoldYellow)
-                                }
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                lanState.roster.forEach { member ->
-                                    val isMe = member.clientId == lanState.localClientId
-                                    RosterMemberRow(
-                                        member = member,
-                                        isLocal = isMe,
-                                        isTeamMode = lanState.roomCfg.teamMode == 1,
-                                        numTeams = lanState.roomCfg.numTeams.coerceIn(2, 3),
-                                        canChangeTeam = isHost || isMe,
-                                        onCycleTeam = {
-                                            val nT = lanState.roomCfg.numTeams.coerceIn(2, 3)
-                                            onSelectMemberTeam(member.clientId, (member.team + 1) % nT)
+                            when (activeTab) {
+                                LanRoomTab.CHARACTER -> LanCharacterTabContent(
+                                    profile = profile,
+                                    loadout = loadout,
+                                    onUpdateLoadout = onUpdateLoadout,
+                                    onRandomize = onRandomizeLook,
+                                    onReset = onResetLook
+                                )
+
+                                LanRoomTab.OUTFIT -> LanOutfitTabContent(
+                                    loadout = loadout,
+                                    selectedPart = selectedPart,
+                                    onSelectPart = { selectedPart = it },
+                                    onUpdateLoadout = onUpdateLoadout,
+                                    onRandomize = onRandomizeLook,
+                                    onReset = onResetLook
+                                )
+
+                                LanRoomTab.WEAPONS -> LanWeaponsTabContent(
+                                    profile = profile,
+                                    loadout = loadout,
+                                    customStartWeapons = lanState.roomCfg.customStartWeapons,
+                                    selectedWeaponCat = selectedWeaponCat,
+                                    targetGunSlot = targetGunSlot,
+                                    onSelectTargetSlot = { slotIdx ->
+                                        if (slotIdx == 0) {
+                                            onSelectWeaponCat("Couteau")
+                                        } else {
+                                            targetGunSlot = slotIdx
+                                            if (selectedWeaponCat == "Couteau") {
+                                                onSelectWeaponCat("Fusil")
+                                            }
                                         }
-                                    )
+                                    },
+                                    onSelectWeaponCat = onSelectWeaponCat,
+                                    onUpdateLoadout = onUpdateLoadout,
+                                    onInspectWeapon = { inspectedWeapon = it }
+                                )
+
+                                LanRoomTab.GRENADES -> LanGrenadesTabContent(
+                                    profile = profile,
+                                    loadout = loadout,
+                                    focusedNadeId = focusedNadeId,
+                                    onFocusNade = { focusedNadeId = it },
+                                    onUpdateLoadout = onUpdateLoadout
+                                )
+
+                                LanRoomTab.CONFIG -> {
+                                    if (isHost) {
+                                        HostConfigPanel(
+                                            cfg = lanState.roomCfg,
+                                            soloNoBots = lanState.soloNoBots,
+                                            humansCount = nHumans,
+                                            botsCount = botsAdded,
+                                            onUpdateCfg = onUpdateHostCfg,
+                                            onSetSoloNoBots = onSetSoloNoBots
+                                        )
+                                    } else {
+                                        GuestConfigPanel(
+                                            lanState = lanState,
+                                            humansCount = nHumans,
+                                            botsCount = botsAdded,
+                                            onSelectMemberTeam = onSelectMemberTeam
+                                        )
+                                    }
                                 }
+
+                                LanRoomTab.PLAYERS -> LanPlayersTabContent(
+                                    ctx = ctx,
+                                    lanState = lanState,
+                                    isHost = isHost,
+                                    humansCount = nHumans,
+                                    botsCount = botsAdded,
+                                    onSelectMemberTeam = onSelectMemberTeam
+                                )
                             }
                         }
 
-                        Spacer(Modifier.height(6.dp))
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
 
-                        LobbyInventoryDock(
-                            loadout = loadout,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(AreneColors.DeepViolet.copy(alpha = 0.78f))
-                                .border(1.dp, AreneColors.GoldYellow.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                                .padding(6.dp),
-                            onInspectSlot = { inspectSlotIdx = it },
-                            onInspectNade = { inspectNadeId = it }
-                        )
-                    }
-                }
-
-                // Collapsible Right Drawer: Host (Config/Perso/QR) OR Guest (Perso/Infos) + Ready/Launch
-                AnimatedVisibility(
-                    visible = showRightDrawer,
-                    enter = slideInHorizontally(animationSpec = tween(220)) { it } + fadeIn(tween(180)),
-                    exit = slideOutHorizontally(animationSpec = tween(200)) { it } + fadeOut(tween(150)),
-                    modifier = Modifier.align(Alignment.TopEnd)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .width(safeRightWidth)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(AreneColors.DeepViolet.copy(alpha = 0.78f))
-                            .border(
-                                1.2.dp,
-                                if (isHost) AreneColors.GoldYellow.copy(alpha = 0.45f) else AreneColors.CyanAccent.copy(alpha = 0.45f),
-                                RoundedCornerShape(12.dp)
+                        // Pinned Footer: Status Line + Prêt / Lancer (never overlapped by scrollable body)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val statusMessage = if (isHost) {
+                                when {
+                                    !hasOtherPlayer -> "En attente d'un 2e joueur (1/2+)"
+                                    !canLaunch -> "En attente de tous Prêt ($readyCount/$nHumans)"
+                                    else -> "Tous les joueurs sont prêts ($readyCount/$nHumans) !"
+                                }
+                            } else {
+                                if (lanState.localReady) "Prêt ! En attente du lancement par l'hôte…" else "Configurez votre équipement puis appuyez sur Prêt"
+                            }
+                            val statusColor = when {
+                                isHost && canLaunch -> Color(0xFF7BFF9F)
+                                isHost -> Color(0xFFFF8A80)
+                                lanState.localReady -> Color(0xFF7BFF9F)
+                                else -> AreneColors.GoldYellow
+                            }
+                            Text(
+                                text = statusMessage,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = statusColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (isHost) {
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                Button(
+                                    onClick = onToggleReady,
+                                    shape = SlantedButtonShape(0.05f),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (lanState.localReady) AreneColors.MagentaHot else if (isHost) Color(0xFF1F7A3E) else AreneColors.HealthGreen,
+                                        contentColor = if (lanState.localReady || isHost) Color.White else Color(0xFF0A1F0E)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(if (isHost) 0.42f else 1f)
+                                        .height(48.dp)
+                                        .testTag("lan_ready_button")
                                 ) {
-                                    SlantedOptionButton("Config", hostTab == 0, "lan_host_tab_cfg") { hostTab = 0 }
-                                    SlantedOptionButton("Perso", hostTab == 1, "lan_host_tab_char") { hostTab = 1 }
-                                    SlantedOptionButton("QR", hostTab == 2, "lan_host_tab_qr") { hostTab = 2 }
-                                }
-                                IconButton(
-                                    onClick = { showRightDrawer = false },
-                                    modifier = Modifier.size(48.dp).testTag("lan_collapse_right_drawer")
-                                ) {
-                                    Icon(Icons.Default.ChevronRight, contentDescription = "Masquer le panneau", tint = AreneColors.GoldYellow)
-                                }
-                            }
-
-                            if (hostTab == 1) {
-                                CustomizerSubTabBar(
-                                    selectedCustTab = selectedCustTab,
-                                    onSelectCustTab = onSelectCustTab
-                                )
-                                LoadoutSummaryStrip(loadout = loadout)
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                when (hostTab) {
-                                    0 -> HostConfigPanel(
-                                        cfg = lanState.roomCfg,
-                                        soloNoBots = lanState.soloNoBots,
-                                        humansCount = nHumans,
-                                        botsCount = botsAdded,
-                                        onUpdateCfg = onUpdateHostCfg,
-                                        onSetSoloNoBots = onSetSoloNoBots
-                                    )
-                                    1 -> AnimatedContent(
-                                        targetState = selectedCustTab,
-                                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
-                                        label = "lanHostCustTabAnim"
-                                    ) { tab ->
-                                        CharacterCustomizerContent(
-                                            profile = profile,
-                                            loadout = loadout,
-                                            selectedCustTab = tab,
-                                            selectedWeaponCat = selectedWeaponCat,
-                                            selectedPart = selectedPart,
-                                            onSelectPart = { selectedPart = it },
-                                            onSelectWeaponCat = onSelectWeaponCat,
-                                            onUpdateLoadout = onUpdateLoadout,
-                                            onRandomize = onRandomizeLook,
-                                            onReset = onResetLook,
-                                            tagPrefix = "lan_"
-                                        )
-                                    }
-                                    else -> HostShareQrPanel(ctx = ctx, lanState = lanState)
-                                }
-                            }
-
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (!canLaunch) {
                                     Text(
-                                        text = if (!hasOtherPlayer) {
-                                            "En attente d'un 2e joueur (1/2+)"
-                                        } else {
-                                            "En attente de tous Prêt ($readyCount/${lanState.roster.size})"
-                                        },
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFFFF8A80)
+                                        text = if (lanState.localReady) "ANNULER" else "✓ PRÊT",
+                                        fontFamily = BarlowDisplayFont,
+                                        fontWeight = FontWeight.Black,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = 14.sp,
+                                        maxLines = 1
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                    Button(
-                                        onClick = onToggleReady,
-                                        shape = SlantedButtonShape(0.05f),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (lanState.localReady) AreneColors.MagentaHot else Color(0xFF1F7A3E),
-                                            contentColor = Color.White
-                                        ),
-                                        modifier = Modifier.weight(0.40f).height(48.dp).testTag("lan_ready_button")
-                                    ) {
-                                        Text(
-                                            text = if (lanState.localReady) "ANNULER" else "PRÊT",
-                                            fontFamily = BarlowDisplayFont,
-                                            fontWeight = FontWeight.Black,
-                                            fontStyle = FontStyle.Italic,
-                                            fontSize = 12.sp,
-                                            maxLines = 1
-                                        )
-                                    }
+                                if (isHost) {
                                     Button(
                                         onClick = onLaunchMatch,
                                         enabled = canLaunch,
@@ -639,148 +688,20 @@ fun LanScreen(
                                             disabledContainerColor = Color(0x44445566),
                                             disabledContentColor = Color.White.copy(alpha = 0.45f)
                                         ),
-                                        modifier = Modifier.weight(0.60f).height(48.dp).testTag("lan_launch_button")
+                                        modifier = Modifier
+                                            .weight(0.58f)
+                                            .height(48.dp)
+                                            .testTag("lan_launch_button")
                                     ) {
                                         Text(
                                             text = "▶ LANCER",
                                             fontFamily = BarlowDisplayFont,
                                             fontWeight = FontWeight.Black,
                                             fontStyle = FontStyle.Italic,
-                                            fontSize = 14.sp,
+                                            fontSize = 15.sp,
                                             maxLines = 1
                                         )
                                     }
-                                }
-                            }
-                        } else {
-                            // Guest View: Sleek Tab Switcher (Perso / Infos Partie) + Collapse Button
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    SlantedOptionButton("Perso", guestTab == 0, "lan_guest_tab_char") { guestTab = 0 }
-                                    SlantedOptionButton("Infos (${nHumans}j)", guestTab == 1, "lan_guest_tab_info") { guestTab = 1 }
-                                }
-                                IconButton(
-                                    onClick = { showRightDrawer = false },
-                                    modifier = Modifier.size(48.dp).testTag("lan_collapse_right_drawer")
-                                ) {
-                                    Icon(Icons.Default.ChevronRight, contentDescription = "Masquer le panneau", tint = AreneColors.CyanAccent)
-                                }
-                            }
-
-                            if (guestTab == 0) {
-                                CustomizerSubTabBar(
-                                    selectedCustTab = selectedCustTab,
-                                    onSelectCustTab = onSelectCustTab
-                                )
-                                LoadoutSummaryStrip(loadout = loadout)
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                AnimatedContent(
-                                    targetState = guestTab,
-                                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
-                                    label = "lanGuestTabAnim"
-                                ) { gTab ->
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (gTab == 0) {
-                                            AnimatedContent(
-                                                targetState = selectedCustTab,
-                                                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
-                                                label = "lanGuestCustTabAnim"
-                                            ) { tab ->
-                                                CharacterCustomizerContent(
-                                                    profile = profile,
-                                                    loadout = loadout,
-                                                    selectedCustTab = tab,
-                                                    selectedWeaponCat = selectedWeaponCat,
-                                                    selectedPart = selectedPart,
-                                                    onSelectPart = { selectedPart = it },
-                                                    onSelectWeaponCat = onSelectWeaponCat,
-                                                    onUpdateLoadout = onUpdateLoadout,
-                                                    onRandomize = onRandomizeLook,
-                                                    onReset = onResetLook,
-                                                    tagPrefix = "lan_"
-                                                )
-                                            }
-                                        } else {
-                                            GuestReadOnlyRoomCard(cfg = lanState.roomCfg, soloNoBots = lanState.soloNoBots)
-                                            if (lanState.roomCfg.teamMode == 1) {
-                                                val me = lanState.roster.firstOrNull { it.clientId == lanState.localClientId }
-                                                val myTeam = me?.team ?: 0
-                                                val nT = lanState.roomCfg.numTeams.coerceIn(2, 3)
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text("Équipe :", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AreneColors.CyanAccent)
-                                                    for (t in 0 until nT) {
-                                                        SlantedOptionButton(
-                                                            text = "${'A' + t}",
-                                                            selected = myTeam == t,
-                                                            tag = "lan_guest_team_$t"
-                                                        ) {
-                                                            onSelectMemberTeam(lanState.localClientId, t)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            SectionLabel("Joueurs connectés ($nHumans)")
-                                            lanState.roster.forEach { member ->
-                                                val isMe = member.clientId == lanState.localClientId
-                                                RosterMemberRow(
-                                                    member = member,
-                                                    isLocal = isMe,
-                                                    isTeamMode = lanState.roomCfg.teamMode == 1,
-                                                    numTeams = lanState.roomCfg.numTeams.coerceIn(2, 3),
-                                                    canChangeTeam = isMe,
-                                                    onCycleTeam = {
-                                                        val nT = lanState.roomCfg.numTeams.coerceIn(2, 3)
-                                                        onSelectMemberTeam(member.clientId, (member.team + 1) % nT)
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = if (lanState.localReady) "Prêt ! En attente de l'hôte…" else "Personnalisez puis appuyez sur Prêt",
-                                    fontSize = 10.sp,
-                                    color = if (lanState.localReady) Color(0xFF7BFF9F) else AreneColors.GoldYellow,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Button(
-                                    onClick = onToggleReady,
-                                    shape = SlantedButtonShape(0.05f),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (lanState.localReady) AreneColors.MagentaHot else AreneColors.HealthGreen,
-                                        contentColor = if (lanState.localReady) Color.White else Color(0xFF0A1F0E)
-                                    ),
-                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("lan_ready_button")
-                                ) {
-                                    Text(
-                                        text = if (lanState.localReady) "ANNULER" else "✓ PRÊT",
-                                        fontFamily = BarlowDisplayFont,
-                                        fontWeight = FontWeight.Black,
-                                        fontStyle = FontStyle.Italic,
-                                        fontSize = 16.sp
-                                    )
                                 }
                             }
                         }
@@ -788,61 +709,682 @@ fun LanScreen(
                 }
             }
         }
+    }
+}
 
-        // Identical Weapon Slot & Grenade Info/Equip Dialogs from Main Lobby
-        inspectSlotIdx?.let { slotIdx ->
-            LobbySlotWeaponDialog(
-                slotIdx = slotIdx,
-                profileLevel = profile.level,
-                loadout = loadout,
-                customStartWeapons = lanState.roomCfg.customStartWeapons,
-                onUpdateLoadout = onUpdateLoadout,
-                onDismiss = { inspectSlotIdx = null }
+@Composable
+private fun LanCharacterTabContent(
+    profile: ProfileState,
+    loadout: LoadoutConfig,
+    onUpdateLoadout: ((LoadoutConfig) -> LoadoutConfig) -> Unit,
+    onRandomize: () -> Unit,
+    onReset: () -> Unit
+) {
+    val lvStats = GameCatalog.levelStats(profile.level)
+    val hpBonus = (lvStats.maxHp - 100f).roundToInt()
+    val dmgPct = ((lvStats.damageMult - 1f) * 100f).roundToInt()
+    val spdPct = ((lvStats.sprintSpeed / 7.6f - 1f) * 100f).roundToInt()
+    val staPct = ((lvStats.maxStamina - 1f) * 100f).roundToInt()
+    val defPct = (lvStats.damageReduction * 100f).roundToInt()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(AreneColors.CardViolet.copy(alpha = 0.78f))
+            .border(1.dp, AreneColors.GoldYellow.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = "BONUS DE NIVEAU (NIV. ${profile.level})",
+            fontFamily = BarlowDisplayFont,
+            fontWeight = FontWeight.Black,
+            fontStyle = FontStyle.Italic,
+            fontSize = 12.sp,
+            color = AreneColors.GoldYellow
+        )
+        Text(
+            text = "PV ${lvStats.maxHp.roundToInt()} (+$hpBonus) · Défense +$defPct% · Dégâts +$dmgPct%",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White
+        )
+        Text(
+            text = "Vitesse +$spdPct% · Endurance +$staPct% · Régén. auto après 5 s hors combat",
+            fontSize = 11.sp,
+            color = AreneColors.CyanAccent
+        )
+    }
+
+    SectionLabel("Modèle du personnage")
+    FlowOptionRow {
+        GameCatalog.CHAR_MODELS.forEach { cm ->
+            SlantedOptionButton(
+                text = cm.name,
+                selected = loadout.charIndex == cm.id,
+                tag = "lan_char_model_${cm.id}"
+            ) {
+                onUpdateLoadout { it.copy(charIndex = cm.id) }
+            }
+        }
+    }
+
+    SectionLabel("Caméra en partie")
+    FlowOptionRow {
+        SlantedOptionButton("1re personne (FPS)", !loadout.thirdPerson, "lan_cam_fps") {
+            onUpdateLoadout { it.copy(thirdPerson = false) }
+        }
+        SlantedOptionButton("3e personne (TPS)", loadout.thirdPerson, "lan_cam_tps") {
+            onUpdateLoadout { it.copy(thirdPerson = true) }
+        }
+    }
+
+    SectionLabel("Actions rapides d'apparence")
+    FlowOptionRow {
+        SlantedOptionButton("Apparence aléatoire", false, "lan_look_random_button") { onRandomize() }
+        SlantedOptionButton("Réinitialiser", false, "lan_look_reset_button") { onReset() }
+    }
+}
+
+@Composable
+private fun LanOutfitTabContent(
+    loadout: LoadoutConfig,
+    selectedPart: String,
+    onSelectPart: (String) -> Unit,
+    onUpdateLoadout: ((LoadoutConfig) -> LoadoutConfig) -> Unit,
+    onRandomize: () -> Unit,
+    onReset: () -> Unit
+) {
+    SectionLabel("Zone à personnaliser")
+    val parts = listOf(
+        "top" to "Haut",
+        "bottom" to "Bas",
+        "shoes" to "Chaussures",
+        "hair" to "Cheveux",
+        "head" to "Casque / chapeau",
+        "skin" to "Peau"
+    )
+    FlowOptionRow {
+        parts.forEach { (key, lbl) ->
+            SlantedOptionButton(text = lbl, selected = selectedPart == key, tag = "lan_part_$key") {
+                onSelectPart(key)
+            }
+        }
+    }
+
+    SectionLabel("Couleur")
+    val palette = when (selectedPart) {
+        "hair" -> GameCatalog.HAIR_COLORS
+        "shoes" -> GameCatalog.SHOE_COLORS
+        "skin" -> GameCatalog.SKIN_COLORS
+        else -> GameCatalog.CLOTH_COLORS
+    }
+    val activeCol = when (selectedPart) {
+        "top" -> loadout.look.top
+        "bottom" -> loadout.look.bottom
+        "shoes" -> loadout.look.shoes
+        "hair" -> loadout.look.hair
+        "head" -> loadout.look.head
+        else -> loadout.look.skin
+    }
+    FlowOptionRow {
+        palette.forEach { hex ->
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Color(hex or 0xFF000000.toInt()))
+                    .border(
+                        width = if (activeCol == hex) 3.dp else 1.2.dp,
+                        color = if (activeCol == hex) Color.White else Color.White.copy(alpha = 0.35f),
+                        shape = CircleShape
+                    )
+                    .clickable {
+                        onUpdateLoadout { ld ->
+                            val lk = ld.look
+                            val updated = when (selectedPart) {
+                                "top" -> lk.copy(top = hex)
+                                "bottom" -> lk.copy(bottom = hex)
+                                "shoes" -> lk.copy(shoes = hex)
+                                "hair" -> lk.copy(hair = hex)
+                                "head" -> lk.copy(head = hex)
+                                else -> lk.copy(skin = hex)
+                            }
+                            ld.copy(look = updated, color = updated.top ?: ld.color)
+                        }
+                    }
             )
         }
-        inspectNadeId?.let { initialNadeId ->
-            LobbyNadeManageDialog(
-                initialNadeId = initialNadeId,
-                profileLevel = profile.level,
-                loadout = loadout,
-                onUpdateLoadout = onUpdateLoadout,
-                onDismiss = { inspectNadeId = null }
-            )
+    }
+
+    SectionLabel("Raccourcis")
+    FlowOptionRow {
+        SlantedOptionButton("Aléatoire", false, "lan_outfit_random_button") { onRandomize() }
+        SlantedOptionButton("Réinitialiser", false, "lan_outfit_reset_button") { onReset() }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun LanWeaponsTabContent(
+    profile: ProfileState,
+    loadout: LoadoutConfig,
+    customStartWeapons: Boolean,
+    selectedWeaponCat: String,
+    targetGunSlot: Int,
+    onSelectTargetSlot: (Int) -> Unit,
+    onSelectWeaponCat: (String) -> Unit,
+    onUpdateLoadout: ((LoadoutConfig) -> LoadoutConfig) -> Unit,
+    onInspectWeapon: (WeaponStat) -> Unit
+) {
+    val isMeleeCat = selectedWeaponCat == "Couteau"
+    val activeSlotIdx = if (isMeleeCat) 0 else targetGunSlot
+    val activeSlotWeaponId = loadout.weaponForSlot(activeSlotIdx)
+
+    Text(
+        text = if (customStartWeapons) {
+            "Mode Inventaire personnalisé : les 5 emplacements ci-dessous seront équipés dès le début de la partie."
+        } else {
+            "Mode Armes de base : Cases 1-2 actives en partie standard (Cases 3-5 utilisées en mode Armes personnalisées)."
+        },
+        fontSize = 11.sp,
+        color = AreneColors.CyanAccent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0x66140A34))
+            .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+    )
+
+    SectionLabel("Emplacements d'inventaire (touchez pour cibler)")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        (0..4).forEach { slIdx ->
+            val st = GameCatalog.WEAPON_STATS.getOrNull(loadout.weaponForSlot(slIdx))
+            val isTarget = activeSlotIdx == slIdx
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 76.dp, max = 102.dp)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isTarget) AreneColors.GoldYellow else AreneColors.CardViolet.copy(alpha = 0.90f))
+                    .border(
+                        width = if (isTarget) 2.dp else 1.2.dp,
+                        color = if (isTarget) Color.White else if (st != null) Color(st.rarityColorHex) else Color.White.copy(alpha = 0.25f),
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .clickable { onSelectTargetSlot(slIdx) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("lan_slot_chip_$slIdx"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = if (slIdx == 0) "Case 1 · CàC" else "Case ${slIdx + 1}",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black,
+                    color = if (isTarget) Color(0xFF1A0B4A) else AreneColors.CyanAccent,
+                    maxLines = 1
+                )
+                Text(
+                    text = st?.name?.take(11) ?: "Vide",
+                    fontFamily = BarlowDisplayFont,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 11.sp,
+                    color = if (isTarget) Color(0xFF1A0B4A) else if (st != null) Color.White else Color.White.copy(alpha = 0.5f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    SectionLabel("Catégorie (Niv. ${profile.level}) · Appui long sur arme = Fiche")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        GameCatalog.CATEGORIES.forEach { cat ->
+            SlantedOptionButton(
+                text = cat,
+                selected = selectedWeaponCat == cat,
+                tag = "lan_wcat_$cat"
+            ) {
+                onSelectWeaponCat(cat)
+            }
+        }
+    }
+
+    SectionLabel(if (isMeleeCat) "Arme corps à corps (Case 1)" else "Choisir une arme pour Case ${targetGunSlot + 1}")
+    val weaponsInCat = GameCatalog.WEAPON_STATS.filter { it.cat == selectedWeaponCat }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        SlantedOptionButton(
+            text = "Vide (Déséquiper)",
+            selected = activeSlotWeaponId < 0,
+            tag = if (isMeleeCat) "lan_weapon_unequip_melee" else "lan_weapon_unequip_slot_$targetGunSlot"
+        ) {
+            onUpdateLoadout { ld ->
+                when {
+                    isMeleeCat -> ld.copy(meleeWeapon = -1)
+                    targetGunSlot == 1 -> ld.copy(startWeapon = -1, dualPistol = false)
+                    else -> {
+                        val nextExtra = ld.extraWeapons.toMutableList()
+                        while (nextExtra.size < 3) nextExtra.add(-1)
+                        nextExtra[targetGunSlot - 2] = -1
+                        ld.copy(extraWeapons = nextExtra)
+                    }
+                }
+            }
+        }
+
+        weaponsInCat.forEach { w ->
+            val unlocked = GameCatalog.isWeaponUnlocked(w.id, profile.level)
+            val reqLv = GameCatalog.weaponUnlockLevel(w.id)
+            val on = activeSlotWeaponId == w.id
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 114.dp, max = 148.dp)
+                    .defaultMinSize(minHeight = 52.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        when {
+                            on -> AreneColors.GoldYellow
+                            unlocked -> AreneColors.CardViolet
+                            else -> Color(0x66140A30)
+                        }
+                    )
+                    .border(
+                        width = 1.6.dp,
+                        color = if (unlocked) Color(w.rarityColorHex) else Color.White.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .combinedClickable(
+                        onClick = {
+                            if (unlocked) {
+                                onUpdateLoadout { ld ->
+                                    when {
+                                        w.isMelee -> ld.copy(meleeWeapon = w.id)
+                                        targetGunSlot == 1 -> ld.copy(
+                                            startWeapon = w.id,
+                                            dualPistol = ld.dualPistol && w.cat == "Pistolet"
+                                        )
+                                        else -> {
+                                            val nextExtra = ld.extraWeapons.toMutableList()
+                                            while (nextExtra.size < 3) nextExtra.add(-1)
+                                            nextExtra[targetGunSlot - 2] = w.id
+                                            ld.copy(extraWeapons = nextExtra)
+                                        }
+                                    }
+                                }
+                            } else {
+                                onInspectWeapon(w)
+                            }
+                        },
+                        onLongClick = { onInspectWeapon(w) }
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("lan_weapon_card_${w.id}"),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = w.name,
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 12.sp,
+                        color = if (on) Color(0xFF1A0B4A) else if (unlocked) Color.White else Color.White.copy(alpha = 0.55f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!unlocked) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Default.Lock, contentDescription = "Verrouillé", tint = AreneColors.GoldYellow, modifier = Modifier.size(13.dp))
+                    } else if (on) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Default.Check, contentDescription = "Équipée", tint = Color(0xFF1A0B4A), modifier = Modifier.size(13.dp))
+                    }
+                }
+                Text(
+                    text = if (unlocked) {
+                        "DMG ${w.dmg.toInt()} · ${if (w.isMelee) "CAC" else "${w.mag} balles"}"
+                    } else {
+                        "Niv. $reqLv · DMG ${w.dmg.toInt()}"
+                    },
+                    fontSize = 10.sp,
+                    color = if (on) Color(0xFF1A0B4A) else if (unlocked) AreneColors.CyanAccent else Color(0xFFFFB74D),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    val curW = GameCatalog.WEAPON_STATS.getOrNull(loadout.startWeapon)
+    if (curW?.cat == "Pistolet") {
+        SectionLabel("Double pistolet (Case 2)")
+        FlowOptionRow {
+            SlantedOptionButton("Simple", !loadout.dualPistol, "lan_dual_off") {
+                onUpdateLoadout { it.copy(dualPistol = false) }
+            }
+            SlantedOptionButton("Double", loadout.dualPistol, "lan_dual_on") {
+                onUpdateLoadout { it.copy(dualPistol = true) }
+            }
         }
     }
 }
 
 @Composable
-private fun DrawerToggleChip(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    active: Boolean,
-    accent: Color,
-    tag: String,
-    onClick: () -> Unit
+private fun LanGrenadesTabContent(
+    profile: ProfileState,
+    loadout: LoadoutConfig,
+    focusedNadeId: Int,
+    onFocusNade: (Int) -> Unit,
+    onUpdateLoadout: ((LoadoutConfig) -> LoadoutConfig) -> Unit
 ) {
+    val focusedDef = GameCatalog.GRENADES.getOrElse(focusedNadeId) { GameCatalog.GRENADES[1] }
+
     Row(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .clip(SlantedButtonShape(0.06f))
-            .background(if (active) accent.copy(alpha = 0.28f) else AreneColors.CardViolet.copy(alpha = 0.85f))
-            .border(1.2.dp, if (active) accent else Color.White.copy(alpha = 0.35f), SlantedButtonShape(0.06f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 6.dp)
-            .testTag(tag),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = label, tint = if (active) accent else Color.White, modifier = Modifier.size(15.dp))
         Text(
-            text = label,
+            text = "GRENADES (${loadout.nades.size}/${GameCatalog.MAX_NADES} MAX)",
             fontFamily = BarlowDisplayFont,
             fontWeight = FontWeight.Black,
             fontStyle = FontStyle.Italic,
-            fontSize = 11.sp,
-            color = if (active) accent else Color.White,
-            maxLines = 1
+            fontSize = 15.sp,
+            color = AreneColors.GoldYellow
         )
+        if (loadout.nades.isNotEmpty()) {
+            TextButton(
+                onClick = { onUpdateLoadout { it.copy(nades = emptyList()) } },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("lan_nade_clear_all")
+            ) {
+                Text("Tout déséquiper", fontSize = 12.sp, color = Color(0xFFFF7A7A), fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    // Active grenade info card
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(AreneColors.CardViolet.copy(alpha = 0.88f))
+            .border(1.2.dp, Color(focusedDef.colorHex), RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = "Grenade ${focusedDef.name}",
+            fontFamily = BarlowDisplayFont,
+            fontWeight = FontWeight.Black,
+            fontStyle = FontStyle.Italic,
+            fontSize = 15.sp,
+            color = Color(focusedDef.colorHex)
+        )
+        Text(text = focusedDef.description, fontSize = 12.sp, color = Color.White)
+        Text(text = "Astuce : ${focusedDef.tip}", fontSize = 11.sp, color = AreneColors.GoldYellow)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GameCatalog.GRENADES.forEach { g ->
+            val unlocked = GameCatalog.isGrenadeUnlocked(g.id, profile.level)
+            val reqLv = GameCatalog.grenadeUnlockLevel(g.id)
+            val count = loadout.nades.count { it == g.id }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (focusedNadeId == g.id) Color(g.colorHex).copy(alpha = 0.18f) else AreneColors.CardViolet.copy(alpha = 0.68f))
+                    .border(1.2.dp, Color(g.colorHex).copy(alpha = if (unlocked) 0.72f else 0.25f), RoundedCornerShape(10.dp))
+                    .clickable { onFocusNade(g.id) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("lan_nade_row_${g.id}"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(g.colorHex)))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = g.name,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (unlocked) Color.White else Color.White.copy(alpha = 0.55f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!unlocked) {
+                            Text(
+                                text = "🔒 Niveau $reqLv requis",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AreneColors.GoldYellow
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            onFocusNade(g.id)
+                            onUpdateLoadout { ld ->
+                                val next = ld.nades.toMutableList()
+                                val idx = next.indexOf(g.id)
+                                if (idx >= 0) next.removeAt(idx)
+                                ld.copy(nades = next)
+                            }
+                        },
+                        enabled = count > 0,
+                        modifier = Modifier.testTag("lan_nade_minus_${g.id}")
+                    ) {
+                        Icon(Icons.Default.Remove, contentDescription = "Retirer ${g.name}", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                    Text(
+                        text = "×$count",
+                        fontFamily = BarlowDisplayFont,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 15.sp,
+                        color = if (count > 0) AreneColors.GoldYellow else Color.White.copy(alpha = 0.5f)
+                    )
+                    IconButton(
+                        onClick = {
+                            onFocusNade(g.id)
+                            onUpdateLoadout { ld ->
+                                if (ld.nades.size < GameCatalog.MAX_NADES) ld.copy(nades = ld.nades + g.id) else ld
+                            }
+                        },
+                        enabled = unlocked && loadout.nades.size < GameCatalog.MAX_NADES,
+                        modifier = Modifier.testTag("lan_nade_plus_${g.id}")
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "Ajouter ${g.name}",
+                            tint = if (unlocked) AreneColors.CyanAccent else Color.White.copy(alpha = 0.3f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestConfigPanel(
+    lanState: LanUiState,
+    humansCount: Int,
+    botsCount: Int,
+    onSelectMemberTeam: (clientId: String, team: Int) -> Unit
+) {
+    val cfg = lanState.roomCfg
+    val mapName = GameCatalog.MAPS.getOrElse(cfg.mapIndex) { GameCatalog.MAPS[0] }.name
+    val modeName = if (cfg.teamMode == 1) {
+        "Par équipe (${cfg.numTeams} éq.) · ${GameCatalog.TMODE_NAMES.getOrElse(cfg.teamRule) { "Combat" }}"
+    } else {
+        if (lanState.soloNoBots) "Solo (Humains uniquement)" else "Solo ($humansCount hum. + $botsCount bot(s))"
+    }
+    val livesTxt = if (cfg.lives == 0) "Illimitées (∞)" else if (cfg.lives == 1) "1 vie (Battle Royale)" else "${cfg.lives} vies"
+    val timeTxt = if (cfg.timeLimitSec == 0) "Illimité" else "${cfg.timeLimitSec / 60} min"
+    val botDiff = listOf("Facile", "Normal", "Difficile", "Expert").getOrElse(cfg.botDifficulty) { "Normal" }
+    val cargoTxt = if (cfg.effectiveCargo) "Activé" else "Désactivé"
+    val zoneTxt = if (cfg.zoneEnabled) "Activée" else "Désactivée"
+    val weaponsTxt = if (cfg.customStartWeapons) "Personnalisées (5 cases)" else "De base (Case 1-2)"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(AreneColors.CardViolet.copy(alpha = 0.80f))
+            .border(1.2.dp, AreneColors.GoldYellow.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(12.dp)
+            .testTag("lan_guest_readonly_cfg"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "RÈGLES DE LA PARTIE (CONFIGURÉES PAR L'HÔTE)",
+            fontFamily = BarlowDisplayFont,
+            fontWeight = FontWeight.Black,
+            fontStyle = FontStyle.Italic,
+            fontSize = 12.sp,
+            color = AreneColors.GoldYellow
+        )
+        GuestConfigLine("Carte", mapName)
+        GuestConfigLine("Mode", modeName)
+        GuestConfigLine("Vies", livesTxt)
+        GuestConfigLine("Temps", timeTxt)
+        GuestConfigLine("Difficulté bots", botDiff)
+        GuestConfigLine("Cargo", cargoTxt)
+        GuestConfigLine("Zone", zoneTxt)
+        GuestConfigLine("Armes départ", weaponsTxt)
+    }
+
+    if (cfg.teamMode == 1) {
+        val me = lanState.roster.firstOrNull { it.clientId == lanState.localClientId }
+        val myTeam = me?.team ?: 0
+        val nT = cfg.numTeams.coerceIn(2, 3)
+        SectionLabel("Choisir votre équipe")
+        FlowOptionRow {
+            for (t in 0 until nT) {
+                SlantedOptionButton(
+                    text = GameCatalog.TEAM_NAMES[t],
+                    selected = myTeam == t,
+                    tag = "lan_guest_team_$t"
+                ) {
+                    onSelectMemberTeam(lanState.localClientId, t)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestConfigLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AreneColors.CyanAccent)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun LanPlayersTabContent(
+    ctx: Context,
+    lanState: LanUiState,
+    isHost: Boolean,
+    humansCount: Int,
+    botsCount: Int,
+    onSelectMemberTeam: (clientId: String, team: Int) -> Unit
+) {
+    val readyCount = lanState.roster.count { it.ready }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(AreneColors.CardViolet.copy(alpha = 0.78f))
+            .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "JOUEURS DANS LE SALON ($humansCount)",
+                fontFamily = BarlowDisplayFont,
+                fontWeight = FontWeight.Black,
+                fontStyle = FontStyle.Italic,
+                fontSize = 13.sp,
+                color = AreneColors.GoldYellow
+            )
+            Text(
+                text = "$readyCount/$humansCount prêt(s) · +$botsCount bot(s) en partie",
+                fontSize = 11.sp,
+                color = AreneColors.CyanAccent
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        lanState.roster.forEach { member ->
+            val isMe = member.clientId == lanState.localClientId
+            RosterMemberRow(
+                member = member,
+                isLocal = isMe,
+                isTeamMode = lanState.roomCfg.teamMode == 1,
+                numTeams = lanState.roomCfg.numTeams.coerceIn(2, 3),
+                canChangeTeam = isHost || isMe,
+                onCycleTeam = {
+                    val nT = lanState.roomCfg.numTeams.coerceIn(2, 3)
+                    onSelectMemberTeam(member.clientId, (member.team + 1) % nT)
+                }
+            )
+        }
+    }
+
+    if (isHost) {
+        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+        SectionLabel("Inviter des joueurs (Wi-Fi / QR / Code)")
+        HostShareQrPanel(ctx = ctx, lanState = lanState)
     }
 }
 
@@ -857,7 +1399,7 @@ private fun SmallZoomButton(
         modifier = Modifier
             .size(48.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(AreneColors.DeepViolet.copy(alpha = 0.78f))
+            .background(AreneColors.DeepViolet.copy(alpha = 0.82f))
             .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .testTag(tag),
@@ -878,9 +1420,9 @@ private fun GuestCompactStatusStrip(cfg: MatchConfig, soloNoBots: Boolean, human
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(AreneColors.DeepViolet.copy(alpha = 0.72f))
-            .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.38f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .background(AreneColors.DeepViolet.copy(alpha = 0.78f))
+            .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.42f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -892,75 +1434,6 @@ private fun GuestCompactStatusStrip(cfg: MatchConfig, soloNoBots: Boolean, human
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun LoadoutSummaryStrip(loadout: LoadoutConfig) {
-    val modelName = GameCatalog.CHAR_MODELS.getOrElse(loadout.charIndex) { GameCatalog.CHAR_MODELS[0] }.name
-    val mainW = GameCatalog.WEAPON_STATS.getOrNull(loadout.startWeapon)?.name ?: "Aucune"
-    val meleeW = GameCatalog.WEAPON_STATS.getOrNull(loadout.meleeWeapon)?.name ?: "Aucun"
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(7.dp))
-            .background(Color(0x88140A34))
-            .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = "$modelName · $mainW · $meleeW",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            text = "${loadout.nades.size}/${GameCatalog.MAX_NADES} gren.",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Black,
-            color = AreneColors.GoldYellow
-        )
-    }
-}
-
-@Composable
-private fun CustomizerSubTabBar(
-    selectedCustTab: Int,
-    onSelectCustTab: (Int) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        listOf("Tenue", "Arme", "Caméra").forEachIndexed { idx, label ->
-            val on = selectedCustTab == idx
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 40.dp)
-                    .clip(SlantedButtonShape(0.06f))
-                    .background(if (on) AreneColors.GoldYellow else AreneColors.CardViolet.copy(alpha = 0.88f))
-                    .clickable { onSelectCustTab(idx) }
-                    .padding(horizontal = 8.dp, vertical = 7.dp)
-                    .testTag("lan_cust_subtab_$idx"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    fontFamily = BarlowDisplayFont,
-                    fontWeight = FontWeight.Black,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 12.sp,
-                    color = if (on) Color(0xFF1A0B4A) else Color.White,
-                    maxLines = 1
-                )
-            }
-        }
     }
 }
 
@@ -1057,7 +1530,11 @@ private fun LanRoleMenuBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(Icons.Default.Wifi, contentDescription = null, tint = AreneColors.CyanAccent)
                         Column {
                             Text(host.name, fontFamily = BarlowDisplayFont, fontWeight = FontWeight.Black, color = AreneColors.GoldYellow, fontSize = 15.sp)
@@ -1286,50 +1763,19 @@ private fun HostConfigPanel(
 }
 
 @Composable
-private fun GuestReadOnlyRoomCard(cfg: MatchConfig, soloNoBots: Boolean) {
-    val mapName = GameCatalog.MAPS.getOrElse(cfg.mapIndex) { GameCatalog.MAPS[0] }.name
-    val modeName = if (cfg.teamMode == 1) {
-        "${cfg.numTeams} éq. · ${GameCatalog.TMODE_NAMES.getOrElse(cfg.teamRule) { "Combat" }}"
-    } else {
-        if (soloNoBots) "Solo (Humains)" else "Solo (${cfg.totalPlayers}J)"
-    }
-    val livesTxt = if (cfg.lives == 0) "∞ vies" else "${cfg.lives} vie(s)"
-    val timeTxt = if (cfg.timeLimitSec == 0) "Illimité" else "${cfg.timeLimitSec / 60} min"
-    val cargoTxt = if (cfg.effectiveCargo) "Cargo ON" else "Cargo OFF"
-    val zoneTxt = if (cfg.zoneEnabled) "Zone ON" else "Zone OFF"
-
+private fun HostShareQrPanel(ctx: Context, lanState: LanUiState) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(AreneColors.CardViolet.copy(alpha = 0.78f))
-            .border(1.dp, AreneColors.GoldYellow.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-            .padding(8.dp)
-            .testTag("lan_guest_readonly_cfg"),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(
-            text = "PARTIE HÔTE (LECTURE SEULE)",
-            fontFamily = BarlowDisplayFont,
-            fontWeight = FontWeight.Black,
-            fontStyle = FontStyle.Italic,
-            fontSize = 10.sp,
-            color = AreneColors.GoldYellow
-        )
-        Text("$mapName · $modeName", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("$livesTxt · $timeTxt · $cargoTxt · $zoneTxt", fontSize = 10.sp, color = AreneColors.CyanAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun HostShareQrPanel(ctx: Context, lanState: LanUiState) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
+            .clip(RoundedCornerShape(10.dp))
+            .background(AreneColors.CardViolet.copy(alpha = 0.65f))
+            .border(1.dp, AreneColors.GoldYellow.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "Les joueurs sur le même Wi-Fi / point d'accès voient la salle automatiquement, ou peuvent utiliser ce QR Code / Code :",
+            text = "Les joueurs sur le même Wi-Fi / point d'accès voient la salle automatiquement, ou peuvent scanner ce QR Code :",
             fontSize = 11.sp,
             color = Color.White.copy(alpha = 0.85f)
         )
@@ -1351,11 +1797,11 @@ private fun HostShareQrPanel(ctx: Context, lanState: LanUiState) {
                 cb.setPrimaryClip(ClipData.newPlainText("Arène Royale LAN", lanState.joinCode))
                 Toast.makeText(ctx, "Code copié !", Toast.LENGTH_SHORT).show()
             },
-            modifier = Modifier.testTag("lan_copy_code_button")
+            modifier = Modifier.height(48.dp).testTag("lan_copy_code_button")
         ) {
-            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Copier le code", fontSize = 11.sp)
+            Text("Copier le code", fontSize = 12.sp)
         }
     }
 }
@@ -1374,22 +1820,22 @@ private fun RosterMemberRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(7.dp))
+            .clip(RoundedCornerShape(9.dp))
             .background(if (isLocal) AreneColors.GoldYellow.copy(alpha = 0.18f) else Color(0x66090418))
-            .border(1.dp, if (member.ready) statusCol.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f), RoundedCornerShape(7.dp))
-            .padding(horizontal = 7.dp, vertical = 5.dp)
+            .border(1.2.dp, if (member.ready) statusCol.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.18f), RoundedCornerShape(9.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("lan_roster_member_${member.slot}"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(10.dp)
+                    .size(11.dp)
                     .clip(CircleShape)
                     .background(statusCol)
                     .border(1.dp, Color.White, CircleShape)
@@ -1398,15 +1844,15 @@ private fun RosterMemberRow(
                 val suffix = if (member.slot == 0) " (Hôte)" else ""
                 Text(
                     text = "${member.name}$suffix",
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isLocal) AreneColors.GoldYellow else Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Niv. ${member.level} · ${if (member.ready) "Prêt" else "Attente"}",
-                    fontSize = 9.sp,
+                    text = "Niv. ${member.level} · ${if (member.ready) "Prêt" else "En attente"}",
+                    fontSize = 10.sp,
                     color = if (member.ready) Color(0xFF9EFFBE) else Color(0xFFFF9E9E)
                 )
             }
@@ -1415,16 +1861,18 @@ private fun RosterMemberRow(
         if (isTeamMode && numTeams >= 2) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(teamCol.copy(alpha = 0.28f))
-                    .border(1.dp, teamCol, RoundedCornerShape(5.dp))
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(teamCol.copy(alpha = 0.30f))
+                    .border(1.2.dp, teamCol, RoundedCornerShape(7.dp))
                     .clickable(enabled = canChangeTeam, onClick = onCycleTeam)
-                    .padding(horizontal = 6.dp, vertical = 3.dp)
-                    .testTag("lan_member_team_${member.slot}")
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("lan_member_team_${member.slot}"),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Éq.${'A' + member.team}",
-                    fontSize = 10.sp,
+                    text = "Équipe ${'A' + member.team}",
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Black,
                     color = Color.White
                 )
@@ -1437,22 +1885,27 @@ private fun RosterMemberRow(
 @Composable
 private fun LanRuleRow(label: String, content: @Composable () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = label,
             fontFamily = BarlowDisplayFont,
             fontWeight = FontWeight.Black,
             fontStyle = FontStyle.Italic,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             color = AreneColors.CyanAccent,
-            modifier = Modifier.width(68.dp)
+            modifier = Modifier
+                .width(76.dp)
+                .padding(top = 10.dp)
         )
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             content()
         }

@@ -55,6 +55,7 @@ fun SplashScreen(
     ready: Boolean,
     updateInfo: AppUpdateInfo = AppUpdateInfo(),
     onUpdateClick: () -> Unit = {},
+    onRecheckUpdates: () -> Unit = {},
     onTapPlay: () -> Unit
 ) {
     var revealCredit by remember { mutableStateOf(false) }
@@ -234,10 +235,11 @@ fun SplashScreen(
                 UpdateCheckStatus.CHECKING -> {
                     Row(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xCC0E0728))
                             .border(1.dp, AreneColors.CyanAccent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                             .testTag("splash_status_badge"),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -246,10 +248,10 @@ fun SplashScreen(
                             Icons.Default.Refresh,
                             contentDescription = "Vérification des mises à jour",
                             tint = AreneColors.CyanAccent,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Vérification MAJ… · v$localVer",
+                            text = "Vérification MAJ… (v$localVer)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
@@ -259,9 +261,9 @@ fun SplashScreen(
                 UpdateCheckStatus.UPDATE_AVAILABLE -> {
                     val targetLabel = updateInfo.targetLabel()
                     val updateLabel = when {
-                        updateInfo.downloading -> "TÉLÉCHARGEMENT ${(updateInfo.downloadProgress * 100).toInt()}%"
-                        updateInfo.error != null -> "RÉESSAYER MAJ $targetLabel"
-                        else -> "METTRE À JOUR VERS $targetLabel"
+                        updateInfo.downloading -> "Téléchargement ${(updateInfo.downloadProgress * 100).toInt()}%"
+                        updateInfo.error != null -> "Réessayer l'installation ($targetLabel)"
+                        else -> "Installer la dernière version ($targetLabel)"
                     }
                     Row(
                         modifier = Modifier
@@ -277,7 +279,7 @@ fun SplashScreen(
                     ) {
                         Icon(
                             Icons.Default.SystemUpdate,
-                            contentDescription = "Mettre à jour",
+                            contentDescription = "Installer la dernière version",
                             tint = Color(0xFF0A1633),
                             modifier = Modifier.size(18.dp)
                         )
@@ -307,10 +309,12 @@ fun SplashScreen(
                 UpdateCheckStatus.UP_TO_DATE -> {
                     Row(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xCC0A2618))
                             .border(1.dp, Color(0xFF2EEA6C).copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .clickable(onClick = onRecheckUpdates)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                             .testTag("splash_status_badge"),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -319,10 +323,10 @@ fun SplashScreen(
                             Icons.Default.CheckCircle,
                             contentDescription = "À jour",
                             tint = Color(0xFF2EEA6C),
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Vous êtes à jour · v$localVer",
+                            text = "Vous êtes à jour (v$localVer)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF9EFFBE)
@@ -332,10 +336,12 @@ fun SplashScreen(
                 UpdateCheckStatus.OFFLINE -> {
                     Row(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xCC1E182E))
                             .border(1.dp, Color(0xFFFFB74D).copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .clickable(onClick = onRecheckUpdates)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                             .testTag("splash_status_badge"),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -344,10 +350,10 @@ fun SplashScreen(
                             Icons.Default.CloudOff,
                             contentDescription = "Hors ligne",
                             tint = Color(0xFFFFB74D),
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Hors ligne · v$localVer",
+                            text = "Hors ligne (v$localVer)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFFFFD89B)

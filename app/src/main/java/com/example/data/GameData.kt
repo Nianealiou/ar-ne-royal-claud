@@ -124,7 +124,7 @@ data class AppUpdateInfo(
 ) {
     fun targetLabel(): String {
         val ver = latestVersion.ifBlank { currentVersion }
-        return if (ver == currentVersion && latestBuild > 0) "v$ver (b.$latestBuild)" else "v$ver"
+        return if (ver == currentVersion && latestBuild > 0) "v$ver · b.$latestBuild" else "v$ver"
     }
 }
 
