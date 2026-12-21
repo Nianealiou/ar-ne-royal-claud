@@ -1,8 +1,8 @@
 {
   "version": "8.4",
-  "build": 114,
-  "sha": "ac1cd916202e8adced14ef0c79c58fc8acad98ea",
-  "updatedAt": "2026-12-16T10:42:23Z",
+  "build": 115,
+  "sha": "e3d2a1c270ff95f3fa58685f02b29528e640b2db",
+  "updatedAt": "2026-12-21T18:55:09Z",
   "apkUrl": "https://github.com/Nianealiou/ar-ne-royal-claud/releases/download/latest/AreneRoyale-Android14-arm64.apk",
   "apkUrlCompat": "https://github.com/Nianealiou/ar-ne-royal-claud/releases/download/latest/AreneRoyale-Universal-32bit-Compat.apk",
   "releaseUrl": "https://github.com/Nianealiou/ar-ne-royal-claud/releases/tag/latest"
