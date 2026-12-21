@@ -101,6 +101,11 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
         lanManager.bindLocalIdentity(clientId, loaded.profile, safeInitLoadout)
         renderer.snapshotProvider = { simulation.buildRenderSnapshot() }
+        renderer.onRequestAssetPreload = { path ->
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { glbLoader.load(path) }
+            }
+        }
         simulation.onLanSendPacket = { msg, reliable ->
             lanManager.sendPacket(msg, reliable)
         }
@@ -165,15 +170,31 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun runSplashPreload() {
+        audio.scheduleTtsInit(delayMs = 1800L)
         viewModelScope.launch(Dispatchers.IO) {
-            val preloadPaths = listOf(
-                GameCatalog.CHAR_MODELS[_uiState.value.loadout.charIndex].assetPath,
-                "models/props/chest.glb",
-                "models/props/jetpack.glb"
-            )
-            preloadPaths.forEachIndexed { idx, p ->
+            val st = _uiState.value
+            val startWeaponFile = GameCatalog.WEAPON_MODELS[st.loadout.startWeapon]?.file
+            val preloadPaths = buildList {
+                add(GameCatalog.CHAR_MODELS[st.loadout.charIndex].assetPath)
+                if (!startWeaponFile.isNullOrBlank()) add(startWeaponFile)
+                add("models/props/chest.glb")
+                add("models/props/jetpack.glb")
+                add("models/vehicles/parachute.glb")
+                add("models/vehicles/cargo.glb")
+            }
+            val totalSteps = preloadPaths.size + 2
+            var done = 0
+            // Parse animation JSONs and preload SoundPool SFX off the main thread
+            launch {
+                runCatching { audio.preloadEssential() }
+            }
+            runCatching { animLibrary.preloadAll() }
+            done++
+            _uiState.update { it.copy(splashProgress = (done.toFloat() / totalSteps).coerceIn(0.1f, 0.9f)) }
+            preloadPaths.forEach { p ->
                 runCatching { glbLoader.load(p) }
-                val frac = 0.25f + 0.75f * (idx + 1).toFloat() / preloadPaths.size
+                done++
+                val frac = (done.toFloat() / totalSteps).coerceIn(0.2f, 0.98f)
                 _uiState.update { it.copy(splashProgress = frac) }
             }
             _uiState.update {

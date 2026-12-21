@@ -137,6 +137,27 @@ data class LookConfig(
     val skin: Int? = null
 )
 
+data class HudSlotPos(
+    val dx: Float = 0f,
+    val dy: Float = 0f
+)
+
+enum class HudElementId(val label: String) {
+    FIRE_RIGHT("Tir droit"),
+    FIRE_LEFT("Tir gauche"),
+    JUMP("Saut / Jet"),
+    PARACHUTE("Parachute"),
+    DODGE("Esquive"),
+    SPRINT("Sprint"),
+    AIM("Visée / Zoom"),
+    RELOAD("Recharger"),
+    SWAP("Changer arme"),
+    GRENADE("Grenade"),
+    CROUCH("Accroupi"),
+    INVENTORY("Inventaire"),
+    MINIMAP("Mini-carte")
+}
+
 data class SettingsState(
     val quality: Int = 1,      // 0=Bas, 1=Moyen, 2=Haut
     val shadows: Boolean = true,
@@ -144,12 +165,15 @@ data class SettingsState(
     val volume: Float = 0.8f,
     val soundOn: Boolean = true,
     val sens: Float = 1.0f,
+    val aimSens: Float = 0.55f,
     val fov: Float = 75f,
     val btnScale: Float = 1.0f,
     val btnOpacity: Float = 1.0f,
     val aimAssist: Boolean = true,
     val autoDrs: Boolean = true,
-    val hideTutorial: Boolean = false
+    val hideTutorial: Boolean = false,
+    val leftFireEnabled: Boolean = true,
+    val hudLayout: Map<String, HudSlotPos> = emptyMap()
 )
 
 data class ProfileState(
@@ -255,7 +279,17 @@ data class MinimapDot(
     val z: Float,
     val colorHex: Int,
     val isFlag: Boolean = false,
-    val isChest: Boolean = false
+    val isChest: Boolean = false,
+    val isFiring: Boolean = false,
+    val isRadarPing: Boolean = false
+)
+
+data class ThreatArrowUi(
+    val screenAngleRad: Float, // clockwise from UP on player's screen
+    val worldDx: Float,        // world X offset from player (north-up minimap)
+    val worldDz: Float,        // world Z offset from player (north-up minimap)
+    val alpha: Float,
+    val isDamage: Boolean      // true = hit player (screen red arrow + minimap), false = shot near player (minimap arrow)
 )
 
 data class LeaderboardRowUi(
@@ -326,6 +360,9 @@ data class HudUiState(
     val mapMinZ: Float = -60f,
     val mapMaxZ: Float = 60f,
     val minimapDots: List<MinimapDot> = emptyList(),
+    val radarWaveProgress: Float = -1f,
+    val radarActive: Boolean = false,
+    val threatArrows: List<ThreatArrowUi> = emptyList(),
     val isDodging: Boolean = false,
     val killBannerText: String? = null,
     val killBannerSub: String? = null,

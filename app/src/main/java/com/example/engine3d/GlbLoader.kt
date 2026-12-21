@@ -12,13 +12,22 @@ import java.util.concurrent.ConcurrentHashMap
 
 class GlbLoader(private val assets: AssetManager) {
     private val cache = ConcurrentHashMap<String, GlbModel>()
+    private val pathLocks = ConcurrentHashMap<String, Any>()
+
+    fun getCached(assetPath: String): GlbModel? = cache[assetPath]
 
     fun load(assetPath: String): GlbModel {
         cache[assetPath]?.let { return it }
-        val bytes = assets.open(assetPath).use { it.readBytes() }
-        val model = parseGlb(assetPath, bytes)
-        cache[assetPath] = model
-        return model
+        val lock = pathLocks[assetPath] ?: Any().let { candidate ->
+            pathLocks.putIfAbsent(assetPath, candidate) ?: candidate
+        }
+        synchronized(lock) {
+            cache[assetPath]?.let { return it }
+            val bytes = assets.open(assetPath).use { it.readBytes() }
+            val model = parseGlb(assetPath, bytes)
+            cache[assetPath] = model
+            return model
+        }
     }
 
     private fun parseGlb(path: String, bytes: ByteArray): GlbModel {

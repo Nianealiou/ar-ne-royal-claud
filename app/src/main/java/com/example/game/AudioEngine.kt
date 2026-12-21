@@ -39,33 +39,44 @@ class AudioEngine(private val context: Context) {
     @Volatile private var listenerYaw = 0f
     @Volatile private var playerStepStreamId: Int = 0
 
-    init {
-        preloadEssential()
-        try {
-            tts = TextToSpeech(context) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    tts?.language = Locale.US
-                    ttsReady = true
-                }
-            }
-        } catch (_: Exception) {
+    @Volatile private var preloaded = false
+    @Volatile private var released = false
+    private val preloadLock = Any()
+
+    fun preloadEssential() {
+        if (preloaded || released) return
+        synchronized(preloadLock) {
+            if (preloaded || released) return
+            val core = listOf(
+                "ar_shot", "ar_burst", "pistol_shot", "pistol_silenced", "shotgun_shot",
+                "sniper_shot", "cannon", "laser_shot", "plasma_shot", "ray_gun", "flare_shot",
+                "ar_reload", "pistol_reload", "shotgun_rack", "hit_concrete", "hit_metal",
+                "hit_wood", "ricochet", "flyby", "explosion", "explosion_big", "grenade_pin",
+                "grenade_bounce", "step_dirt", "step_concrete", "step_gravel", "step_metal",
+                "step_snow", "step_sand", "step_grass", "step_stone", "step_water", "jump", "land",
+                "knife", "hitmarker", "low_ammo", "click", "countdown_beep", "victory", "game_over",
+                "chest_open", "item_equip", "health", "ammo", "power_up", "hurt", "chute", "whoosh", "flame",
+                "body_fall", "voice_headshot", "voice_double_kill", "voice_triple_kill",
+                "voice_quadra_kill", "voice_penta_kill", "voice_ten_kills"
+            )
+            core.forEach { if (!released) loadSound(it) }
+            preloaded = true
         }
     }
 
-    private fun preloadEssential() {
-        val core = listOf(
-            "ar_shot", "ar_burst", "pistol_shot", "pistol_silenced", "shotgun_shot",
-            "sniper_shot", "cannon", "laser_shot", "plasma_shot", "ray_gun", "flare_shot",
-            "ar_reload", "pistol_reload", "shotgun_rack", "hit_concrete", "hit_metal",
-            "hit_wood", "ricochet", "flyby", "explosion", "explosion_big", "grenade_pin",
-            "grenade_bounce", "step_dirt", "step_concrete", "step_gravel", "step_metal",
-            "step_snow", "step_sand", "step_grass", "step_stone", "step_water", "jump", "land",
-            "knife", "hitmarker", "low_ammo", "click", "countdown_beep", "victory", "game_over",
-            "chest_open", "item_equip", "health", "ammo", "power_up", "hurt", "chute", "whoosh", "flame",
-            "body_fall", "voice_headshot", "voice_double_kill", "voice_triple_kill",
-            "voice_quadra_kill", "voice_penta_kill", "voice_ten_kills"
-        )
-        core.forEach { loadSound(it) }
+    fun scheduleTtsInit(delayMs: Long = 1500L) {
+        mainHandler.postDelayed({
+            if (released || tts != null) return@postDelayed
+            try {
+                tts = TextToSpeech(context) { status ->
+                    if (!released && status == TextToSpeech.SUCCESS) {
+                        tts?.language = Locale.US
+                        ttsReady = true
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }, delayMs)
     }
 
     private fun loadSound(name: String): Int {
@@ -233,6 +244,7 @@ class AudioEngine(private val context: Context) {
     }
 
     fun release() {
+        released = true
         mainHandler.removeCallbacksAndMessages(null)
         stopAmbient()
         setPlaneLoop(false)

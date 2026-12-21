@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.GameCatalog
+import com.example.data.HudElementId
 import com.example.data.HudUiState
 import com.example.data.LeaderboardRowUi
 import com.example.data.MidMatchLeavePrompt
@@ -89,6 +90,8 @@ fun HudOverlay(
             .onSizeChanged { screenSize = it }
     ) {
         val rootMaxWidth = maxWidth
+        val wPx = maxWidth.value * density
+        val hPx = maxHeight.value * density
         val compactH = maxHeight < 420.dp
         val maxBtnHeight = (maxHeight - 155.dp).coerceAtLeast(165.dp)
         val maxRightWidth = ((rootMaxWidth - 240.dp) * 0.48f).coerceAtLeast(172.dp)
@@ -101,8 +104,15 @@ fun HudOverlay(
         val centerWidth = minOf(252.dp, (maxWidth - 360.dp).coerceAtLeast(192.dp))
         val slotWidth = ((centerWidth - 20.dp) / 5f).coerceIn(34.dp, 46.dp)
         val minimapSize = if (compactH) 80.dp else 98.dp
-        val controlsTopOffset = if (compactH) 94.dp else 112.dp
         val joySize = if (compactH) 82.dp else 96.dp
+        var leftFireDown by remember { mutableStateOf(false) }
+        var rightFireDown by remember { mutableStateOf(false) }
+        DisposableEffect(Unit) {
+            onDispose { input.fireHeld = false }
+        }
+        fun syncFire() {
+            input.fireHeld = leftFireDown || rightFireDown
+        }
 
         // Multi-touch field: left zone = floating joystick (disabled in cargo plane), remaining/all = drag to aim
         Box(
@@ -201,26 +211,13 @@ fun HudOverlay(
             )
         }
 
-        // Red damage vignette + directional damage indicator
+        // Red damage vignette
         if (hud.damageFlashAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Red.copy(alpha = hud.damageFlashAlpha * 0.42f))
+                    .background(Color.Red.copy(alpha = hud.damageFlashAlpha * 0.34f))
             )
-        }
-        if (hud.damageDirAlpha > 0.01f) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = min(size.width, size.height) * 0.25f
-                val ang = hud.damageAngleRad - PI.toFloat() * 0.5f
-                val cx = center.x + cos(ang) * r
-                val cy = center.y + sin(ang) * r
-                drawCircle(
-                    color = Color.Red.copy(alpha = hud.damageDirAlpha * 0.7f),
-                    radius = 28f,
-                    center = Offset(cx, cy)
-                )
-            }
         }
 
         // Sniper Scope Overlay or Dynamic Crosshair
@@ -251,6 +248,46 @@ fun HudOverlay(
                 drawLine(xCol, Offset(center.x, center.y + gap), Offset(center.x, center.y + gap + arm), strokeWidth = 2.5f)
                 drawLine(xCol, Offset(center.x - gap, center.y), Offset(center.x - gap - arm, center.y), strokeWidth = 2.5f)
                 drawLine(xCol, Offset(center.x + gap, center.y), Offset(center.x + gap + arm, center.y), strokeWidth = 2.5f)
+            }
+        }
+
+        // Crisp rotating directional red arrows around screen perimeter (visible even in sniper scope)
+        val dmgArrows = hud.threatArrows.filter { it.isDamage && it.alpha > 0.02f }
+        if (dmgArrows.isNotEmpty() || hud.damageDirAlpha > 0.02f) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val rx = size.width * 0.34f
+                val ry = size.height * 0.36f
+                fun drawDirChevron(angleFromUp: Float, alpha: Float) {
+                    val ang = angleFromUp - PI.toFloat() * 0.5f
+                    val dx = cos(ang)
+                    val dy = sin(ang)
+                    val px = -dy
+                    val py = dx
+                    // Anchor along screen ellipse so indicator always sits cleanly near screen edge/corner
+                    val baseR = 1f / hypot(dx / rx, dy / ry).coerceAtLeast(0.001f)
+                    val cx = center.x + dx * baseR
+                    val cy = center.y + dy * baseR
+                    val tip = Offset(cx + dx * 20.dp.toPx(), cy + dy * 20.dp.toPx())
+                    val leftWing = Offset(cx - dx * 6.dp.toPx() + px * 14.dp.toPx(), cy - dy * 6.dp.toPx() + py * 14.dp.toPx())
+                    val notch = Offset(cx + dx * 1.dp.toPx(), cy + dy * 1.dp.toPx())
+                    val rightWing = Offset(cx - dx * 6.dp.toPx() - px * 14.dp.toPx(), cy - dy * 6.dp.toPx() - py * 14.dp.toPx())
+                    val arrowPath = Path().apply {
+                        moveTo(tip.x, tip.y)
+                        lineTo(leftWing.x, leftWing.y)
+                        lineTo(notch.x, notch.y)
+                        lineTo(rightWing.x, rightWing.y)
+                        close()
+                    }
+                    // Soft glow + sharp red arrow + white edge
+                    drawPath(arrowPath, Color(0xFFFF1E1E).copy(alpha = alpha * 0.32f), style = Stroke(width = 10.dp.toPx()))
+                    drawPath(arrowPath, Color(0xFFFF2424).copy(alpha = alpha.coerceIn(0f, 0.96f)))
+                    drawPath(arrowPath, Color.White.copy(alpha = alpha * 0.65f), style = Stroke(width = 1.6.dp.toPx()))
+                }
+                if (dmgArrows.isNotEmpty()) {
+                    for (a in dmgArrows) drawDirChevron(a.screenAngleRad, a.alpha)
+                } else {
+                    drawDirChevron(hud.damageAngleRad, hud.damageDirAlpha)
+                }
             }
         }
 
@@ -405,7 +442,11 @@ fun HudOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                MinimapCanvas(hud, minimapSize)
+                Box(
+                    modifier = Modifier.offset { hudIntOffset(settings.hudLayout, HudElementId.MINIMAP, wPx, hPx) }
+                ) {
+                    MinimapCanvas(hud, minimapSize)
+                }
                 Column(horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     HudChip("${hud.aliveCount} en vie")
                     HudChip("${hud.kills} élim.")
@@ -541,6 +582,7 @@ fun HudOverlay(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(bottom = if (compactH) 120.dp else 138.dp)
+                    .offset { hudIntOffset(settings.hudLayout, HudElementId.PARACHUTE, wPx, hPx) }
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(SlantedButtonShape(0.10f))
                     .background(AreneColors.GoldYellow)
@@ -565,6 +607,7 @@ fun HudOverlay(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(bottom = if (compactH) 120.dp else 138.dp)
+                    .offset { hudIntOffset(settings.hudLayout, HudElementId.PARACHUTE, wPx, hPx) }
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(SlantedButtonShape(0.10f))
                     .background(AreneColors.CyanAccent)
@@ -597,6 +640,7 @@ fun HudOverlay(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 8.dp)
+                .offset { hudIntOffset(settings.hudLayout, HudElementId.INVENTORY, wPx, hPx) }
                 .width(centerWidth),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -792,14 +836,15 @@ fun HudOverlay(
             }
         }
 
-        // Left-side Pump-to-Dodge ("Esquive") Button (above joystick; tap repeatedly to maintain L/R dash, consumes heavy stamina)
+        // Left-side Pump-to-Dodge ("Esquive") Button (draggable in HUD layout editor)
         if (hud.mode == "normal") {
             val canDodge = hud.stamina > 0.14f
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .navigationBarsPadding()
-                    .padding(start = 20.dp, bottom = if (compactH) 110.dp else 134.dp),
+                    .padding(start = 20.dp, bottom = if (compactH) 110.dp else 134.dp)
+                    .offset { hudIntOffset(settings.hudLayout, HudElementId.DODGE, wPx, hPx) },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
@@ -872,10 +917,11 @@ fun HudOverlay(
             }
         }
 
-        // Right-side Action Buttons (computed from clamped sizes so buttons NEVER overlap at any scale)
+        // Action Buttons (each individually positioned via Settings.hudLayout!)
         val btnScale = effectiveBtnScale
         val btnAlpha = settings.btnOpacity
         val fireSz = max(58f, 84f * btnScale)
+        val leftFireSz = if (compactH) max(54f, 62f * btnScale) else max(54f, 68f * btnScale)
         val mdSz = max(48f, 54f * btnScale)
         val smSz = max(48f, 50f * btnScale)
         val gap = 10f
@@ -883,136 +929,219 @@ fun HudOverlay(
         val col2X = col1X - (mdSz + gap)
         val row1Y = -(fireSz + gap)
         val row2Y = row1Y - (smSz + gap)
-        val gridW = fireSz + gap + mdSz + gap + mdSz
-        val gridH = fireSz + gap + smSz + gap + smSz
+        val rightPadEnd = 18.dp
+        val rightPadBot = 16.dp
 
+        // Optional Left Fire Button (identical hold-to-fire + aim-drag behavior)
+        if (settings.leftFireEnabled) {
+            HoldActionButton(
+                drawableRes = R.drawable.ic_hud_fire,
+                desc = "Tirer (gauche)",
+                sizeDp = leftFireSz,
+                bg = AreneColors.MagentaHot.copy(alpha = 0.88f),
+                borderColor = if (leftFireDown) AreneColors.GoldYellow else Color.White.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = if (compactH) 116.dp else 20.dp,
+                        bottom = if (compactH) 22.dp else 216.dp
+                    )
+                    .offset { hudIntOffset(settings.hudLayout, HudElementId.FIRE_LEFT, wPx, hPx) }
+                    .alpha(btnAlpha)
+                    .testTag("hud_left_fire_button"),
+                onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
+                onPressChanged = { pressed ->
+                    leftFireDown = pressed
+                    syncFire()
+                }
+            )
+        }
+
+        // Right Fire Button
+        HoldActionButton(
+            drawableRes = R.drawable.ic_hud_fire,
+            desc = "Tirer",
+            sizeDp = fireSz,
+            bg = AreneColors.MagentaHot.copy(alpha = 0.88f),
+            borderColor = if (rightFireDown) AreneColors.GoldYellow else Color.White.copy(alpha = 0.6f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = rightPadEnd, bottom = rightPadBot)
+                .offset { hudIntOffset(settings.hudLayout, HudElementId.FIRE_RIGHT, wPx, hPx) }
+                .alpha(btnAlpha)
+                .testTag("hud_fire_button"),
+            onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
+            onPressChanged = { pressed ->
+                rightFireDown = pressed
+                syncFire()
+            }
+        )
+
+        // Grenade Button (Hold to show arc + drag to aim, release to throw)
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 16.dp)
+                .padding(end = rightPadEnd, bottom = rightPadBot)
+                .offset(x = col1X.dp, y = (-2).dp)
+                .offset { hudIntOffset(settings.hudLayout, HudElementId.GRENADE, wPx, hPx) }
                 .alpha(btnAlpha)
-                .size(gridW.dp, gridH.dp)
         ) {
-            // Fire Button (continuous fire while held + supports dragging aim at the same time)
             HoldActionButton(
-                drawableRes = R.drawable.ic_hud_fire,
-                desc = "Tirer",
-                sizeDp = fireSz,
-                bg = AreneColors.MagentaHot.copy(alpha = 0.88f),
-                modifier = Modifier.align(Alignment.BottomEnd).testTag("hud_fire_button"),
+                drawableRes = R.drawable.ic_hud_grenade,
+                desc = "Grenade",
+                sizeDp = mdSz,
+                bg = AreneColors.DeepViolet.copy(alpha = 0.84f),
+                modifier = Modifier.testTag("hud_grenade_button"),
                 onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
-                onPressChanged = { input.fireHeld = it }
+                onPressChanged = { pressed ->
+                    if (pressed) {
+                        input.grenadeAiming = true
+                    } else if (input.grenadeAiming) {
+                        input.grenadeAiming = false
+                        input.grenadeReleaseEdge = true
+                    }
+                }
             )
-            // Grenade Button (Hold to show arc + drag to aim, release to throw)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .background(Color(hud.currentNadeColor), CircleShape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = "${hud.nadesCount}",
+                    color = Color.Black,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+        }
+
+        // Swap Weapon
+        TapActionButton(
+            drawableRes = R.drawable.ic_hud_swap,
+            desc = "Changer d'arme",
+            sizeDp = smSz,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = rightPadEnd, bottom = rightPadBot)
+                .offset(x = (-((fireSz - smSz) * 0.5f)).dp, y = row1Y.dp)
+                .offset { hudIntOffset(settings.hudLayout, HudElementId.SWAP, wPx, hPx) }
+                .alpha(btnAlpha)
+                .testTag("hud_swap_button")
+        ) { input.swapEdge = true }
+
+        // Reload
+        TapActionButton(
+            drawableRes = R.drawable.ic_hud_reload,
+            desc = "Recharger",
+            sizeDp = smSz,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = rightPadEnd, bottom = rightPadBot)
+                .offset(x = (-((fireSz - smSz) * 0.5f)).dp, y = row2Y.dp)
+                .offset { hudIntOffset(settings.hudLayout, HudElementId.RELOAD, wPx, hPx) }
+                .alpha(btnAlpha)
+                .testTag("hud_reload_button")
+        ) { input.reloadEdge = true }
+
+        // Aim / ADS Toggle (1st tap locks zoom & movement, 2nd tap unlocks)
+        TapActionButton(
+            drawableRes = R.drawable.ic_hud_aim,
+            desc = if (hud.isAdsLocked) "Déverrouiller visée" else "Viser (verrouiller)",
+            sizeDp = smSz,
+            bg = if (hud.isAdsLocked) AreneColors.CyanAccent.copy(alpha = 0.92f) else AreneColors.CardViolet.copy(alpha = 0.88f),
+            borderColor = if (hud.isAdsLocked) AreneColors.GoldYellow else Color.White.copy(alpha = 0.5f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = rightPadEnd, bottom = rightPadBot)
+                .offset(x = col1X.dp, y = row1Y.dp)
+                .offset { hudIntOffset(settings.hudLayout, HudElementId.AIM, wPx, hPx) }
+                .alpha(btnAlpha)
+                .testTag("hud_aim_button")
+        ) { input.adsToggleEdge = true }
+
+        // Sprint (Hold button to sprint, release to return to walk)
+        val sprintOn = input.sprintHeld || hud.isSprinting
+        HoldActionButton(
+            drawableRes = R.drawable.ic_hud_sprint,
+            desc = "Maintenir pour sprinter",
+            sizeDp = smSz,
+            bg = if (sprintOn) Color(0xEE32A8E8) else Color(0xAA247EAE),
+            borderColor = if (sprintOn) AreneColors.GoldYellow else Color.White.copy(alpha = 0.5f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = rightPadEnd, bottom = rightPadBot)
+                .offset(x = col1X.dp, y = row2Y.dp)
+                .offset { hudIntOffset(settings.hudLayout, HudElementId.SPRINT, wPx, hPx) }
+                .alpha(btnAlpha)
+                .testTag("hud_sprint_button"),
+            onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
+            onPressChanged = { pressed -> input.sprintHeld = pressed }
+        )
+
+        // Jump / Parachute / Jetpack
+        val jumpDrawable = when {
+            hud.mode == "drop" -> R.drawable.ic_hud_parachute
+            hud.mode == "normal" && hud.canJetpack -> R.drawable.ic_hud_jetpack
+            else -> R.drawable.ic_hud_jump
+        }
+        HoldActionButton(
+            drawableRes = jumpDrawable,
+            desc = if (hud.mode == "plane") "Sauter" else if (hud.mode == "drop") "Parachute" else if (hud.canJetpack) "Jetpack" else "Sauter",
+            sizeDp = mdSz,
+            bg = if (hud.canJetpack) Color(0xDD177AA8) else AreneColors.DeepViolet.copy(alpha = 0.82f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = rightPadEnd, bottom = rightPadBot)
+                .offset(x = col2X.dp, y = (-(smSz + gap + 2f)).dp)
+                .offset { hudIntOffset(settings.hudLayout, HudElementId.JUMP, wPx, hPx) }
+                .alpha(btnAlpha)
+                .testTag("hud_jump_button"),
+            onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
+            onPressChanged = { pressed ->
+                if (pressed) input.jumpEdge = true
+                input.jetHeld = pressed
+            }
+        )
+
+        // Crouch
+        TapActionButton(
+            drawableRes = R.drawable.ic_hud_crouch,
+            desc = "Accroupi",
+            sizeDp = smSz,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = rightPadEnd, bottom = rightPadBot)
+                .offset(x = col2X.dp, y = (-2).dp)
+                .offset { hudIntOffset(settings.hudLayout, HudElementId.CROUCH, wPx, hPx) }
+                .alpha(btnAlpha)
+                .testTag("hud_crouch_button")
+        ) { input.crouchEdge = true }
+
+        // Scope Zoom & Breath Hold if in Scope
+        if (hud.isScope) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(x = col1X.dp, y = (-2).dp)
+                    .navigationBarsPadding()
+                    .padding(end = rightPadEnd, bottom = rightPadBot)
+                    .offset(x = (col2X - 58f).dp, y = row1Y.dp)
             ) {
-                HoldActionButton(
-                    drawableRes = R.drawable.ic_hud_grenade,
-                    desc = "Grenade",
-                    sizeDp = mdSz,
-                    bg = AreneColors.DeepViolet.copy(alpha = 0.84f),
-                    modifier = Modifier.testTag("hud_grenade_button"),
-                    onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
-                    onPressChanged = { pressed ->
-                        if (pressed) {
-                            input.grenadeAiming = true
-                        } else if (input.grenadeAiming) {
-                            input.grenadeAiming = false
-                            input.grenadeReleaseEdge = true
-                        }
-                    }
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .background(Color(hud.currentNadeColor), CircleShape)
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = "${hud.nadesCount}",
-                        color = Color.Black,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                }
-            }
-            // Swap Weapon
-            TapActionButton(
-                drawableRes = R.drawable.ic_hud_swap,
-                desc = "Changer d'arme",
-                sizeDp = smSz,
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-((fireSz - smSz) * 0.5f)).dp, y = row1Y.dp).testTag("hud_swap_button")
-            ) { input.swapEdge = true }
-
-            // Reload
-            TapActionButton(
-                drawableRes = R.drawable.ic_hud_reload,
-                desc = "Recharger",
-                sizeDp = smSz,
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-((fireSz - smSz) * 0.5f)).dp, y = row2Y.dp).testTag("hud_reload_button")
-            ) { input.reloadEdge = true }
-
-            // Aim / ADS Toggle (1st tap locks zoom & movement, 2nd tap unlocks)
-            TapActionButton(
-                drawableRes = R.drawable.ic_hud_aim,
-                desc = if (hud.isAdsLocked) "Déverrouiller visée" else "Viser (verrouiller)",
-                sizeDp = smSz,
-                bg = if (hud.isAdsLocked) AreneColors.CyanAccent.copy(alpha = 0.92f) else AreneColors.CardViolet.copy(alpha = 0.88f),
-                borderColor = if (hud.isAdsLocked) AreneColors.GoldYellow else Color.White.copy(alpha = 0.5f),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row1Y.dp).testTag("hud_aim_button")
-            ) { input.adsToggleEdge = true }
-
-            // Sprint (Hold button to sprint, release to return to walk)
-            val sprintOn = input.sprintHeld || hud.isSprinting
-            HoldActionButton(
-                drawableRes = R.drawable.ic_hud_sprint,
-                desc = "Maintenir pour sprinter",
-                sizeDp = smSz,
-                bg = if (sprintOn) Color(0xEE32A8E8) else Color(0xAA247EAE),
-                borderColor = if (sprintOn) AreneColors.GoldYellow else Color.White.copy(alpha = 0.5f),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col1X.dp, y = row2Y.dp).testTag("hud_sprint_button"),
-                onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
-                onPressChanged = { pressed -> input.sprintHeld = pressed }
-            )
-
-            // Jump / Parachute / Jetpack (1st tap = normal jump, 2nd air tap/hold = Jetpack + drag to aim)
-            val jumpDrawable = when {
-                hud.mode == "drop" -> R.drawable.ic_hud_parachute
-                hud.mode == "normal" && hud.canJetpack -> R.drawable.ic_hud_jetpack
-                else -> R.drawable.ic_hud_jump
-            }
-            HoldActionButton(
-                drawableRes = jumpDrawable,
-                desc = if (hud.mode == "plane") "Sauter" else if (hud.mode == "drop") "Parachute" else if (hud.canJetpack) "Jetpack" else "Sauter",
-                sizeDp = mdSz,
-                bg = if (hud.canJetpack) Color(0xDD177AA8) else AreneColors.DeepViolet.copy(alpha = 0.82f),
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col2X.dp, y = (-(smSz + gap + 2f)).dp).testTag("hud_jump_button"),
-                onDragDelta = { d -> input.addLookDelta(d.x / density, d.y / density) },
-                onPressChanged = { pressed ->
-                    if (pressed) input.jumpEdge = true
-                    input.jetHeld = pressed
-                }
-            )
-
-            // Crouch
-            TapActionButton(
-                drawableRes = R.drawable.ic_hud_crouch,
-                desc = "Accroupi",
-                sizeDp = smSz,
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = col2X.dp, y = (-2).dp).testTag("hud_crouch_button")
-            ) { input.crouchEdge = true }
-
-            // Scope Zoom & Breath Hold if in Scope
-            if (hud.isScope) {
                 TapActionButton(
                     icon = Icons.Default.ZoomIn,
                     desc = "Zoom",
                     sizeDp = 48f,
-                    modifier = Modifier.align(Alignment.TopStart).testTag("hud_scope_zoom_button")
+                    modifier = Modifier.testTag("hud_scope_zoom_button")
                 ) { input.zoomEdge = true }
                 if (hud.canBreathHold) {
                     HoldActionButton(
@@ -1020,7 +1149,7 @@ fun HudOverlay(
                         desc = "Souffle",
                         sizeDp = 48f,
                         bg = AreneColors.CyanAccent.copy(alpha = 0.7f),
-                        modifier = Modifier.align(Alignment.TopStart).offset(x = 54.dp).testTag("hud_scope_breath_button"),
+                        modifier = Modifier.offset(y = (-54).dp).testTag("hud_scope_breath_button"),
                         onPressChanged = { input.breathHeld = it }
                     )
                 }
@@ -1438,39 +1567,127 @@ private fun BarMeter(value: Float, maxVal: Float, brush: Brush) {
 
 @Composable
 private fun MinimapCanvas(hud: HudUiState, sizeDp: androidx.compose.ui.unit.Dp) {
-    Canvas(
-        modifier = Modifier
-            .size(sizeDp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xAA0C1320))
-            .border(2.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-    ) {
-        val spanX = (hud.mapMaxX - hud.mapMinX).coerceAtLeast(20f)
-        val spanZ = (hud.mapMaxZ - hud.mapMinZ).coerceAtLeast(20f)
-        fun toMap(x: Float, z: Float): Offset = Offset(
-            ((x - hud.mapMinX) / spanX) * size.width,
-            ((z - hud.mapMinZ) / spanZ) * size.height
-        )
-        if (hud.zoneActive) {
-            val zc = toMap(hud.zoneX, hud.zoneZ)
-            val zr = (hud.zoneR / spanX) * size.width
-            drawCircle(Color(0xFF4AA8FF).copy(alpha = 0.65f), radius = zr, center = zc, style = Stroke(2.dp.toPx()))
+    val pulseInf = rememberInfiniteTransition(label = "minimapPulse")
+    val shotPulse by pulseInf.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+        label = "shotPulse"
+    )
+    Box(modifier = Modifier.size(sizeDp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xAA0C1320))
+                .border(
+                    width = 2.dp,
+                    color = if (hud.radarActive) AreneColors.CyanAccent else Color.White.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(8.dp)
+                )
+        ) {
+            val spanX = (hud.mapMaxX - hud.mapMinX).coerceAtLeast(20f)
+            val spanZ = (hud.mapMaxZ - hud.mapMinZ).coerceAtLeast(20f)
+            fun toMap(x: Float, z: Float): Offset = Offset(
+                ((x - hud.mapMinX) / spanX) * size.width,
+                ((z - hud.mapMinZ) / spanZ) * size.height
+            )
+            val pPt = toMap(hud.playerX, hud.playerZ)
+
+            // Radar sweep wave ring when map scan is active
+            if (hud.radarWaveProgress in 0f..1f) {
+                val maxR = size.maxDimension * 0.95f
+                val waveR = maxR * hud.radarWaveProgress
+                val waveAlpha = (1f - hud.radarWaveProgress).coerceIn(0f, 1f)
+                drawCircle(
+                    color = AreneColors.CyanAccent.copy(alpha = waveAlpha * 0.72f),
+                    radius = waveR,
+                    center = pPt,
+                    style = Stroke(width = 2.5.dp.toPx())
+                )
+                drawCircle(
+                    color = AreneColors.CyanAccent.copy(alpha = waveAlpha * 0.14f),
+                    radius = waveR,
+                    center = pPt
+                )
+            }
+
+            if (hud.zoneActive) {
+                val zc = toMap(hud.zoneX, hud.zoneZ)
+                val zr = (hud.zoneR / spanX) * size.width
+                drawCircle(Color(0xFF4AA8FF).copy(alpha = 0.65f), radius = zr, center = zc, style = Stroke(2.dp.toPx()))
+            }
+
+            for (dot in hud.minimapDots) {
+                val pt = toMap(dot.x, dot.z)
+                if (dot.isFiring) {
+                    // Gunshot reveal pulsing ring (3s)
+                    drawCircle(
+                        color = Color(0xFFFF3A3A).copy(alpha = shotPulse * 0.8f),
+                        radius = (6.0f + shotPulse * 2.0f).dp.toPx(),
+                        center = pt,
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+                } else if (dot.isRadarPing) {
+                    drawCircle(
+                        color = AreneColors.CyanAccent.copy(alpha = 0.55f),
+                        radius = 5.4.dp.toPx(),
+                        center = pt,
+                        style = Stroke(width = 1.2.dp.toPx())
+                    )
+                }
+                drawCircle(
+                    Color(dot.colorHex),
+                    radius = if (dot.isFlag) 4.dp.toPx() else if (dot.isChest) 2.2.dp.toPx() else if (dot.isFiring) 3.8.dp.toPx() else 3.2.dp.toPx(),
+                    center = pt
+                )
+            }
+
+            // Small red threat arrows pointing toward shooters firing at/near the player
+            val arrowOrbit = 13.5.dp.toPx()
+            for (arr in hud.threatArrows) {
+                val len = hypot(arr.worldDx, arr.worldDz)
+                if (len < 0.1f) continue
+                val ux = arr.worldDx / len
+                val uy = arr.worldDz / len
+                val rx = -uy
+                val ry = ux
+                val base = Offset(pPt.x + ux * arrowOrbit, pPt.y + uy * arrowOrbit)
+                val tip = Offset(base.x + ux * 6.5.dp.toPx(), base.y + uy * 6.5.dp.toPx())
+                val lPt = Offset(base.x - ux * 1.5.dp.toPx() + rx * 4.dp.toPx(), base.y - uy * 1.5.dp.toPx() + ry * 4.dp.toPx())
+                val rPt = Offset(base.x - ux * 1.5.dp.toPx() - rx * 4.dp.toPx(), base.y - uy * 1.5.dp.toPx() - ry * 4.dp.toPx())
+                val aPath = Path().apply {
+                    moveTo(tip.x, tip.y)
+                    lineTo(lPt.x, lPt.y)
+                    lineTo(rPt.x, rPt.y)
+                    close()
+                }
+                drawPath(aPath, Color(if (arr.isDamage) 0xFFFF1E1E else 0xFFFF6E40).copy(alpha = arr.alpha.coerceIn(0.25f, 1f)))
+            }
+
+            // Player arrow
+            val fwd = Offset(-sin(hud.playerYaw), -cos(hud.playerYaw)) * 7.dp.toPx()
+            val rgt = Offset(cos(hud.playerYaw), -sin(hud.playerYaw)) * 4.dp.toPx()
+            val tri = Path().apply {
+                moveTo(pPt.x + fwd.x, pPt.y + fwd.y)
+                lineTo(pPt.x - fwd.x * 0.5f + rgt.x, pPt.y - fwd.y * 0.5f + rgt.y)
+                lineTo(pPt.x - fwd.x * 0.5f - rgt.x, pPt.y - fwd.y * 0.5f - rgt.y)
+                close()
+            }
+            drawPath(tri, AreneColors.GoldYellow)
         }
-        for (dot in hud.minimapDots) {
-            val pt = toMap(dot.x, dot.z)
-            drawCircle(Color(dot.colorHex), radius = if (dot.isFlag) 4.dp.toPx() else if (dot.isChest) 2.2.dp.toPx() else 3.2.dp.toPx(), center = pt)
+        if (hud.radarActive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(AreneColors.CyanAccent.copy(alpha = 0.88f))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text("SCAN", fontSize = 8.sp, fontWeight = FontWeight.Black, color = Color(0xFF0A1633))
+            }
         }
-        // Player arrow
-        val pPt = toMap(hud.playerX, hud.playerZ)
-        val fwd = Offset(-sin(hud.playerYaw), -cos(hud.playerYaw)) * 7.dp.toPx()
-        val rgt = Offset(cos(hud.playerYaw), -sin(hud.playerYaw)) * 4.dp.toPx()
-        val tri = Path().apply {
-            moveTo(pPt.x + fwd.x, pPt.y + fwd.y)
-            lineTo(pPt.x - fwd.x * 0.5f + rgt.x, pPt.y - fwd.y * 0.5f + rgt.y)
-            lineTo(pPt.x - fwd.x * 0.5f - rgt.x, pPt.y - fwd.y * 0.5f - rgt.y)
-            close()
-        }
-        drawPath(tri, AreneColors.GoldYellow)
     }
 }
 

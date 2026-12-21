@@ -24,6 +24,9 @@ class GlesRenderer(
     var snapshotProvider: () -> RenderSceneSnapshot? = { null }
 
     @Volatile
+    var onRequestAssetPreload: ((String) -> Unit)? = null
+
+    @Volatile
     var loadedMapModel: GlbModel? = null
     @Volatile
     var loadedMapIndex: Int = -1
@@ -41,13 +44,15 @@ class GlesRenderer(
     private var width = 1280
     private var height = 720
 
-    // Cached GLB models loaded lazily on background or GL thread
+    // Cached GLB models loaded lazily on background thread (non-blocking in lobby)
     private val charModels = HashMap<Int, GlbModel>()
     private val weaponModels = HashMap<Int, GlbModel>()
-    private var chestModel: GlbModel? = null
-    private var jetpackModel: GlbModel? = null
-    private var cargoModel: GlbModel? = null
-    private var parachuteModel: GlbModel? = null
+    private val pendingAssetRequests = java.util.Collections.synchronizedSet(HashSet<String>())
+    @Volatile private var chestModel: GlbModel? = null
+    @Volatile private var jetpackModel: GlbModel? = null
+    @Volatile private var cargoModel: GlbModel? = null
+    @Volatile private var parachuteModel: GlbModel? = null
+    @Volatile private var firstFrameReady = false
 
     private var lobbyPose: ActorPose? = null
     private var lobbyCharLoaded = -1
@@ -85,14 +90,9 @@ class GlesRenderer(
         uSkySun = GLES30.glGetUniformLocation(skyProg, "uSunDir")
         uSkyTime = GLES30.glGetUniformLocation(skyProg, "uTime")
 
-        // Preload lightweight props
-        try {
-            chestModel = glbLoader.load("models/props/chest.glb")
-            jetpackModel = glbLoader.load("models/props/jetpack.glb")
-            parachuteModel = glbLoader.load("models/vehicles/parachute.glb")
-            cargoModel = glbLoader.load("models/vehicles/cargo.glb")
-        } catch (_: Exception) {
-        }
+        // Never block onSurfaceCreated with synchronous GLB file I/O;
+        // props are preloaded on Dispatchers.IO and resolved lazily when ready.
+        firstFrameReady = false
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -107,6 +107,11 @@ class GlesRenderer(
         lastTimeNs = now
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+        // Swap the very first frame immediately so SurfaceSyncGroup(SurfaceView) completes well under 1000ms.
+        if (!firstFrameReady) {
+            firstFrameReady = true
+            return
+        }
         val snap = snapshotProvider() ?: return
 
         val mapDef = GameCatalog.MAPS.getOrElse(snap.mapIndex) { GameCatalog.MAPS[0] }
@@ -176,9 +181,9 @@ class GlesRenderer(
         Mat4Util.composeTRS(0f, 0.018f, 0f, qPed.x, qPed.y, qPed.z, qPed.w, 1.38f, 1f, 1.38f, modelMat)
         meshRenderer.drawSimpleMesh(ringMesh, modelMat, floatArrayOf(0.21f, 0.88f, 1f, 1f), floatArrayOf(0.1f, 0.45f, 0.6f), doubleSided = true)
 
-        // Draw character on pedestal
+        // Draw character on pedestal (non-blocking cache lookup so GL thread never stalls SurfaceSyncGroup)
         val charIdx = snap.lobbyCharIndex.coerceIn(0, GameCatalog.CHAR_MODELS.lastIndex)
-        val cModel = getOrLoadChar(charIdx)
+        val cModel = getOrLoadChar(charIdx, allowBlockingLoad = false)
         if (cModel != null) {
             if (lobbyPose == null || lobbyCharLoaded != charIdx) {
                 lobbyCharLoaded = charIdx
@@ -210,11 +215,11 @@ class GlesRenderer(
             if (snap.lobbyWeaponId >= 0) {
                 // Attach equipped weapon to right hand (and left hand if dual pistol)
                 pose.getBoneWorldMatrix("Wrist.R")?.let { wristMat ->
-                    drawEquippedWeaponInHand(snap.lobbyWeaponId, wristMat, isLeftHand = false)
+                    drawEquippedWeaponInHand(snap.lobbyWeaponId, wristMat, isLeftHand = false, allowBlockingLoad = false)
                 }
                 if (showDual) {
                     pose.getBoneWorldMatrix("Wrist.L")?.let { wristLMat ->
-                        drawEquippedWeaponInHand(snap.lobbyWeaponId, wristLMat, isLeftHand = true)
+                        drawEquippedWeaponInHand(snap.lobbyWeaponId, wristLMat, isLeftHand = true, allowBlockingLoad = false)
                     }
                 }
             }
@@ -275,7 +280,8 @@ class GlesRenderer(
                 pq.x, pq.y, pq.z, pq.w,
                 1.5f, 1.5f, 1.5f, modelMat
             )
-            cargoModel?.let { meshRenderer.drawModel(it, modelMat, openCargoDoor = true) }
+            (cargoModel ?: resolveProp("models/vehicles/cargo.glb") { cargoModel = it })
+                ?.let { meshRenderer.drawModel(it, modelMat, openCargoDoor = true) }
                 ?: meshRenderer.drawSimpleMesh(boxMesh, modelMat, floatArrayOf(0.45f, 0.5f, 0.55f, 1f))
 
             val localInPlane = snap.fighters.any { it.id == snap.localPlayerId && it.mode == "plane" }
@@ -285,10 +291,11 @@ class GlesRenderer(
         }
 
         // Chests
+        val activeChestModel = chestModel ?: resolveProp("models/props/chest.glb") { chestModel = it }
         for (c in snap.chests) {
             val cq = Quat().setFromAxisAngle(0f, 1f, 0f, c.yaw)
             Mat4Util.composeTRS(c.pos.x, c.pos.y, c.pos.z, cq.x, cq.y, cq.z, cq.w, 1f, 1f, 1f, modelMat)
-            chestModel?.let { meshRenderer.drawModel(it, modelMat, chestOpenAngle = c.openAnim * 1.45f) }
+            activeChestModel?.let { meshRenderer.drawModel(it, modelMat, chestOpenAngle = c.openAnim * 1.45f) }
                 ?: run {
                     Mat4Util.composeTRS(c.pos.x, c.pos.y + 0.35f, c.pos.z, cq.x, cq.y, cq.z, cq.w, 0.9f, 0.65f, 0.6f, modelMat)
                     meshRenderer.drawSimpleMesh(boxMesh, modelMat, if (c.open) floatArrayOf(0.35f, 0.24f, 0.14f, 1f) else floatArrayOf(0.75f, 0.55f, 0.16f, 1f))
@@ -378,13 +385,13 @@ class GlesRenderer(
                     }
                 }
                 if (f.mode == "chute") {
-                    parachuteModel?.let { pm ->
+                    (parachuteModel ?: resolveProp("models/vehicles/parachute.glb") { parachuteModel = it })?.let { pm ->
                         Mat4Util.composeTRS(f.pos.x, f.pos.y + 1.25f, f.pos.z, rq.x, rq.y, rq.z, rq.w, 0.58f, 0.58f, 0.58f, modelMat)
                         meshRenderer.drawModel(pm, modelMat)
                     }
                 }
                 if (f.jet) {
-                    jetpackModel?.let { jm ->
+                    (jetpackModel ?: resolveProp("models/props/jetpack.glb") { jetpackModel = it })?.let { jm ->
                         Mat4Util.composeTRS(f.pos.x, f.pos.y + 0.65f, f.pos.z, rq.x, rq.y, rq.z, rq.w, 0.64f, 0.64f, 0.64f, modelMat)
                         meshRenderer.drawModel(jm, modelMat)
                     }
@@ -772,7 +779,12 @@ class GlesRenderer(
         }
     }
 
-    private fun drawEquippedWeaponInHand(weaponId: Int, wristMatrix: FloatArray, isLeftHand: Boolean = false) {
+    private fun drawEquippedWeaponInHand(
+        weaponId: Int,
+        wristMatrix: FloatArray,
+        isLeftHand: Boolean = false,
+        allowBlockingLoad: Boolean = true
+    ) {
         val attachMat = FloatArray(16)
         ActorPose.computeHandAttachMatrix(wristMatrix, isLeftHand, attachMat)
         if (weaponId == 14 || weaponId == 15) {
@@ -783,7 +795,7 @@ class GlesRenderer(
             return
         }
         val wm = GameCatalog.WEAPON_MODELS[weaponId] ?: return
-        val glb = getOrLoadWeapon(weaponId) ?: return
+        val glb = getOrLoadWeapon(weaponId, allowBlockingLoad) ?: return
         val sf = wm.scaleFactor
         val qFix = Quat().setFromAxisAngle(0f, 1f, 0f, wm.theta)
         // Transform gun from its model space: S(sf) -> R_y(theta) -> T(-grip * sf) inside palm attach frame
@@ -903,9 +915,34 @@ class GlesRenderer(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
 
-    private fun getOrLoadChar(charIndex: Int): GlbModel? {
+    private fun resolveProp(assetPath: String, assign: (GlbModel) -> Unit): GlbModel? {
+        glbLoader.getCached(assetPath)?.let {
+            assign(it)
+            return it
+        }
+        requestBackgroundPreload(assetPath)
+        return null
+    }
+
+    private fun requestBackgroundPreload(assetPath: String) {
+        val cb = onRequestAssetPreload ?: return
+        if (pendingAssetRequests.add(assetPath)) {
+            cb(assetPath)
+        }
+    }
+
+    private fun getOrLoadChar(charIndex: Int, allowBlockingLoad: Boolean = true): GlbModel? {
         charModels[charIndex]?.let { return it }
         val def = GameCatalog.CHAR_MODELS.getOrNull(charIndex) ?: return null
+        glbLoader.getCached(def.assetPath)?.let {
+            charModels[charIndex] = it
+            pendingAssetRequests.remove(def.assetPath)
+            return it
+        }
+        if (!allowBlockingLoad) {
+            requestBackgroundPreload(def.assetPath)
+            return null
+        }
         return try {
             glbLoader.load(def.assetPath).also { charModels[charIndex] = it }
         } catch (_: Exception) {
@@ -913,9 +950,18 @@ class GlesRenderer(
         }
     }
 
-    private fun getOrLoadWeapon(weaponId: Int): GlbModel? {
+    private fun getOrLoadWeapon(weaponId: Int, allowBlockingLoad: Boolean = true): GlbModel? {
         weaponModels[weaponId]?.let { return it }
         val wm = GameCatalog.WEAPON_MODELS[weaponId] ?: return null
+        glbLoader.getCached(wm.file)?.let {
+            weaponModels[weaponId] = it
+            pendingAssetRequests.remove(wm.file)
+            return it
+        }
+        if (!allowBlockingLoad) {
+            requestBackgroundPreload(wm.file)
+            return null
+        }
         return try {
             glbLoader.load(wm.file).also { weaponModels[weaponId] = it }
         } catch (_: Exception) {

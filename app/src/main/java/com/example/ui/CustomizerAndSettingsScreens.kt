@@ -621,7 +621,10 @@ fun SettingsScreen(
     onUpdateClick: () -> Unit = {},
     onBack: () -> Unit
 ) {
-    BackHandler { onBack() }
+    var showHudEditor by remember { mutableStateOf(false) }
+    BackHandler {
+        if (showHudEditor) showHudEditor = false else onBack()
+    }
     val localVer = updateInfo.currentVersion.ifBlank { BuildConfig.VERSION_NAME }
     val localBuild = if (updateInfo.currentBuild > 0) updateInfo.currentBuild else BuildConfig.VERSION_CODE
 
@@ -777,8 +780,47 @@ fun SettingsScreen(
                     Slider(
                         value = settings.sens,
                         onValueChange = { v -> onUpdateSettings { it.copy(sens = v) } },
-                        valueRange = 0.4f..2.0f
+                        valueRange = 0.2f..2.5f,
+                        modifier = Modifier.testTag("settings_cam_sens_slider")
                     )
+                    SectionLabel("Sensibilité en visée / zoom : ${(settings.aimSens * 100).roundToInt()}%")
+                    Slider(
+                        value = settings.aimSens,
+                        onValueChange = { v -> onUpdateSettings { it.copy(aimSens = v) } },
+                        valueRange = 0.15f..1.5f,
+                        modifier = Modifier.testTag("settings_aim_sens_slider")
+                    )
+                    SectionLabel("2e bouton de tir (gauche)")
+                    FlowOptionRow {
+                        SlantedOptionButton("Activé", settings.leftFireEnabled, "ctl_lfire_on") {
+                            onUpdateSettings { it.copy(leftFireEnabled = true) }
+                        }
+                        SlantedOptionButton("Désactivé", !settings.leftFireEnabled, "ctl_lfire_off") {
+                            onUpdateSettings { it.copy(leftFireEnabled = false) }
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Button(
+                        onClick = { showHudEditor = true },
+                        shape = SlantedButtonShape(0.06f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AreneColors.CyanAccent,
+                            contentColor = Color(0xFF0A1633)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_hud_layout_button")
+                    ) {
+                        Text(
+                            text = "Disposition des touches",
+                            fontFamily = BarlowDisplayFont,
+                            fontWeight = FontWeight.Black,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 14.sp
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
                     SectionLabel("Champ de vision : ${settings.fov.roundToInt()}°")
                     Slider(
                         value = settings.fov,
@@ -812,6 +854,17 @@ fun SettingsScreen(
                 updateInfo = updateInfo,
                 onCheckUpdates = onCheckUpdates,
                 onUpdateClick = onUpdateClick
+            )
+        }
+
+        if (showHudEditor) {
+            HudLayoutEditorOverlay(
+                settings = settings,
+                onSave = { newLayout ->
+                    onUpdateSettings { it.copy(hudLayout = newLayout) }
+                    showHudEditor = false
+                },
+                onCancel = { showHudEditor = false }
             )
         }
     }

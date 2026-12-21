@@ -75,6 +75,15 @@ private data class ThrowArcSnapshot(
     val normal: Vec3? = null
 )
 
+private class ThreatPing(
+    val shooterId: Int,
+    var srcX: Float,
+    var srcZ: Float,
+    var timer: Float,
+    val maxTimer: Float,
+    var isDamage: Boolean
+)
+
 class GameSimulation(
     private val assets: AssetManager,
     private val glbLoader: GlbLoader,
@@ -131,6 +140,12 @@ class GameSimulation(
     private var damageFlashAlpha = 0f
     private var damageDirAngle = 0f
     private var damageDirTimer = 0f
+    private var damageSrcX = 0f
+    private var damageSrcZ = 0f
+    private var hasDamageSrc = false
+    private val threatPings = CopyOnWriteArrayList<ThreatPing>()
+    private var radarScanTimer = 10f
+    private var radarRevealTimer = 0f
     private var toastMsg: String? = null
     private var toastTimer = 0f
     private var fpsBobPhase = 0f
@@ -244,6 +259,10 @@ class GameSimulation(
             throwArcSnap = ThrowArcSnapshot()
             killBannerText = null; killBannerSub = null; killBannerTimer = 0f
             multiKillText = null; multiKillTimer = 0f; headshotBannerTimer = 0f
+            damageDirTimer = 0f; damageFlashAlpha = 0f; hasDamageSrc = false
+            threatPings.clear()
+            radarScanTimer = 10f
+            radarRevealTimer = 0f
             sprintDepletedLock = false
             localHeadshotKills = 0
             localStreakXp = 0
@@ -692,6 +711,20 @@ class GameSimulation(
         }
         damageFlashAlpha = max(0f, damageFlashAlpha - dt * 1.8f)
         damageDirTimer = max(0f, damageDirTimer - dt)
+        if (damageDirTimer <= 0f) hasDamageSrc = false
+        for (tp in threatPings) {
+            tp.timer -= dt
+            if (tp.timer <= 0f) threatPings.remove(tp)
+        }
+        if (radarRevealTimer > 0f) {
+            radarRevealTimer = max(0f, radarRevealTimer - dt)
+        } else {
+            radarScanTimer -= dt
+            if (radarScanTimer <= 0f) {
+                radarScanTimer = 16f
+                radarRevealTimer = 2.8f
+            }
+        }
         fpsKick = max(0f, fpsKick - dt * 6f)
         if (toastTimer > 0f) {
             toastTimer -= dt
@@ -832,7 +865,7 @@ class GameSimulation(
 
     private fun updateLocalPlayer(p: Fighter, dt: Float, col: WorldCollider) {
         val (dyawDp, dpitchDp) = input.consumeLookDelta()
-        val sensK = 0.0085f * settings.sens * (if (p.ads > 0.5f) 0.52f else 1f)
+        val sensK = 0.0085f * settings.sens * (if (p.ads > 0.5f) settings.aimSens else 1f)
         p.yaw -= dyawDp * sensK
         val pitchLim = if (p.mode == "plane") 0.85f else 1.45f
         p.pitch = (p.pitch - dpitchDp * sensK).coerceIn(-1.45f, pitchLim)
@@ -1454,6 +1487,11 @@ class GameSimulation(
             }, true)
         }
 
+        // Notify minimap shooter arrow if an enemy fires toward the local player
+        if (!f.isPlayer) {
+            maybeRecordShotThreat(f, origin, baseDir)
+        }
+
         if (st.isRocket || st.isFlare) {
             val rPos = if (f.isPlayer && !thirdPersonCam) origin.clone().addScaled(baseDir, 0.7f) else muzzleStart.clone()
             rockets.add(
@@ -1625,10 +1663,12 @@ class GameSimulation(
             damageFlashAlpha = 0.65f
             audio.play("hurt", 0.65f)
             if (srcPos != null) {
-                val dx = srcPos.x - victim.pos.x
-                val dz = srcPos.z - victim.pos.z
-                damageDirAngle = wrapAngle(atan2(-dx, -dz) - victim.yaw)
-                damageDirTimer = 1.1f
+                damageSrcX = srcPos.x
+                damageSrcZ = srcPos.z
+                hasDamageSrc = true
+                damageDirAngle = computeScreenAngleFromUp(srcPos.x - victim.pos.x, srcPos.z - victim.pos.z, victim.yaw)
+                damageDirTimer = 1.85f
+                recordThreatPing(attacker?.id ?: -1, srcPos.x, srcPos.z, isDamage = true)
             }
         }
 
@@ -2694,6 +2734,8 @@ class GameSimulation(
             else -> null
         }
 
+        val radarActive = radarRevealTimer > 0f
+        val radarWave = if (radarActive) (1f - radarRevealTimer / 2.8f).coerceIn(0f, 1f) else -1f
         val dots = ArrayList<MinimapDot>()
         for (c in chests) if (!c.open) dots.add(MinimapDot(c.pos.x, c.pos.z, 0xFFFFD23F.toInt(), isChest = true))
         for (fl in flags) if (fl.state != "scored" && fl.state != "stolen_scored") {
@@ -2703,9 +2745,33 @@ class GameSimulation(
         for (f in fighters) {
             if (!f.alive || f.isPlayer || f.mode == "plane") continue
             val isMate = f.team == lp.team
-            if (isMate || f.pos.dist(lp.pos) < 40f) {
-                dots.add(MinimapDot(f.pos.x, f.pos.z, if (isMate) 0xFF36E2FF.toInt() else 0xFFFF4444.toInt()))
+            val firingRecent = !isMate && (timeSec - f.lastFireT) in 0f..3.0f
+            val nearEnemy = !isMate && f.pos.dist(lp.pos) < 40f
+            if (isMate || radarActive || firingRecent || nearEnemy) {
+                dots.add(
+                    MinimapDot(
+                        x = f.pos.x,
+                        z = f.pos.z,
+                        colorHex = if (isMate) 0xFF36E2FF.toInt() else if (firingRecent) 0xFFFF3A3A.toInt() else 0xFFFF5E5E.toInt(),
+                        isFiring = firingRecent,
+                        isRadarPing = radarActive && !isMate
+                    )
+                )
             }
+        }
+        val liveDamageAngle = if (hasDamageSrc && damageDirTimer > 0f) {
+            computeScreenAngleFromUp(damageSrcX - lp.pos.x, damageSrcZ - lp.pos.z, lp.yaw)
+        } else damageDirAngle
+        val liveThreatArrows = threatPings.map { tp ->
+            val dx = tp.srcX - lp.pos.x
+            val dz = tp.srcZ - lp.pos.z
+            ThreatArrowUi(
+                screenAngleRad = computeScreenAngleFromUp(dx, dz, lp.yaw),
+                worldDx = dx,
+                worldDz = dz,
+                alpha = (tp.timer / tp.maxTimer.coerceAtLeast(0.1f)).coerceIn(0f, 1f),
+                isDamage = tp.isDamage
+            )
         }
 
         val eye = lp.eyePos()
@@ -2756,8 +2822,8 @@ class GameSimulation(
             hitmarkerAlpha = (hitmarkerTimer / 0.22f).coerceIn(0f, 1f),
             headshotBannerVisible = headshotBannerTimer > 0f,
             damageFlashAlpha = damageFlashAlpha.coerceIn(0f, 0.75f),
-            damageAngleRad = damageDirAngle,
-            damageDirAlpha = (damageDirTimer / 1.1f).coerceIn(0f, 1f),
+            damageAngleRad = liveDamageAngle,
+            damageDirAlpha = (damageDirTimer / 1.85f).coerceIn(0f, 1f),
             toastMessage = toastMsg,
             interactPrompt = prompt,
             isThirdPerson = thirdPersonCam,
@@ -2775,6 +2841,9 @@ class GameSimulation(
             mapMinZ = world?.minBound?.get(2) ?: -60f,
             mapMaxZ = world?.maxBound?.get(2) ?: 60f,
             minimapDots = dots,
+            radarWaveProgress = radarWave,
+            radarActive = radarActive,
+            threatArrows = liveThreatArrows,
             isDodging = lp.dodgeActiveT > 0f,
             killBannerText = if (killBannerTimer > 0f) killBannerText else null,
             killBannerSub = if (killBannerTimer > 0f) killBannerSub else null,
@@ -2785,6 +2854,45 @@ class GameSimulation(
             playerRespawnSec = ceil(lp.respT).toInt().coerceAtLeast(0),
             playerRespawnReady = !lp.alive && lp.respawnReady
         )
+    }
+
+    private fun computeScreenAngleFromUp(dx: Float, dz: Float, viewerYaw: Float): Float {
+        // Matches minimap/camera basis: fwd = (-sin(yaw), -cos(yaw)), right = (cos(yaw), -sin(yaw))
+        val fwdDot = dx * (-sin(viewerYaw)) + dz * (-cos(viewerYaw))
+        val rightDot = dx * cos(viewerYaw) + dz * (-sin(viewerYaw))
+        return atan2(rightDot, fwdDot)
+    }
+
+    private fun recordThreatPing(shooterId: Int, srcX: Float, srcZ: Float, isDamage: Boolean) {
+        val dur = if (isDamage) 1.85f else 2.2f
+        val existing = if (shooterId >= 0) threatPings.firstOrNull { it.shooterId == shooterId } else null
+        if (existing != null) {
+            existing.srcX = srcX
+            existing.srcZ = srcZ
+            existing.timer = max(existing.timer, dur)
+            existing.isDamage = existing.isDamage || isDamage
+            return
+        }
+        if (threatPings.size >= 5) {
+            threatPings.minByOrNull { it.timer }?.let { threatPings.remove(it) }
+        }
+        threatPings.add(ThreatPing(shooterId, srcX, srcZ, dur, dur, isDamage))
+    }
+
+    private fun maybeRecordShotThreat(shooter: Fighter, origin: Vec3, dir: Vec3) {
+        val lp = getLocalPlayer() ?: return
+        if (!lp.alive || shooter.team == lp.team) return
+        val toP = lp.chestPos().sub(origin)
+        val dist = sqrt(toP.x * toP.x + toP.y * toP.y + toP.z * toP.z)
+        if (dist !in 0.8f..110f) return
+        val toNorm = toP.clone().scale(1f / dist)
+        val dot = toNorm.dot(dir)
+        if (dot > 0.72f) {
+            val perpSq = (dist * dist * (1f - dot * dot)).coerceAtLeast(0f)
+            if (perpSq < 42f) {
+                recordThreatPing(shooter.id, origin.x, origin.z, isDamage = false)
+            }
+        }
     }
 
     private fun intersectRaySphere(ro: Vec3, rd: Vec3, center: Vec3, r: Float): Float? {
@@ -3230,16 +3338,20 @@ class GameSimulation(
                     val hz = msg.optDouble("hz").toFloat()
                     val muz = Vec3(mx, my, mz)
                     if (st != null) {
+                        val shotDir = if (msg.optBoolean("rkt", false)) {
+                            Vec3(hx, hy, hz).normalize()
+                        } else {
+                            Vec3(hx - mx, hy - my, hz - mz).normalize()
+                        }
+                        if (!st.isMelee) maybeRecordShotThreat(f, muz, shotDir)
                         if (st.isFlame) {
-                            val dir = Vec3(hx - mx, hy - my, hz - mz).normalize()
                             val rightVec = Vec3(cos(f.yaw), 0f, -sin(f.yaw))
-                            val upVec = Vec3().cross(rightVec, dir).normalize()
-                            spawnFlameStream(muz, dir, rightVec, upVec)
+                            val upVec = Vec3().cross(rightVec, shotDir).normalize()
+                            spawnFlameStream(muz, shotDir, rightVec, upVec)
                             audio.play("flame", 0.65f, pos = f.pos, maxDist = 35f)
                         } else if (msg.optBoolean("rkt", false)) {
-                            val dir = Vec3(hx, hy, hz).normalize()
                             val isFlr = msg.optBoolean("flr", false)
-                            rockets.add(RocketObj(nextEntityId++, f.id, f.team, muz, dir.scale(st.projSpeed), st.dmg, st.blastRadius, st.projGravity, if (isFlr) 3.2f else 4f, isFlr))
+                            rockets.add(RocketObj(nextEntityId++, f.id, f.team, muz, shotDir.scale(st.projSpeed), st.dmg, st.blastRadius, st.projGravity, if (isFlr) 3.2f else 4f, isFlr))
                             audio.play(GameCatalog.weaponShotSfx(st), 0.75f, pos = f.pos, maxDist = 45f)
                         } else if (st.isMelee) {
                             f.meleeSwingT = 1f
@@ -3270,8 +3382,12 @@ class GameSimulation(
                     if (msg.has("sx")) {
                         val sx = msg.optDouble("sx").toFloat()
                         val sz = msg.optDouble("sz").toFloat()
-                        damageDirAngle = wrapAngle(atan2(-(sx - victim.pos.x), -(sz - victim.pos.z)) - victim.yaw)
-                        damageDirTimer = 1.1f
+                        damageSrcX = sx
+                        damageSrcZ = sz
+                        hasDamageSrc = true
+                        damageDirAngle = computeScreenAngleFromUp(sx - victim.pos.x, sz - victim.pos.z, victim.yaw)
+                        damageDirTimer = 1.85f
+                        recordThreatPing(aid, sx, sz, isDamage = true)
                     }
                 }
             }

@@ -55,9 +55,27 @@ class AnimClip(
     }
 }
 
-class AnimLibrary(assets: AssetManager) {
-    val maleClips: Map<String, AnimClip> = loadAnimJson(assets, "models/anims/anims.json")
-    val femaleClips: Map<String, AnimClip> = loadAnimJson(assets, "models/anims/anims_f.json")
+class AnimLibrary(private val assets: AssetManager) {
+    @Volatile var maleClips: Map<String, AnimClip> = emptyMap()
+        private set
+    @Volatile var femaleClips: Map<String, AnimClip> = emptyMap()
+        private set
+    @Volatile private var loaded = false
+    private val loadLock = Any()
+
+    fun isLoaded(): Boolean = loaded
+
+    fun preloadAll() {
+        if (loaded) return
+        synchronized(loadLock) {
+            if (loaded) return
+            val male = runCatching { loadAnimJson(assets, "models/anims/anims.json") }.getOrDefault(emptyMap())
+            val female = runCatching { loadAnimJson(assets, "models/anims/anims_f.json") }.getOrDefault(emptyMap())
+            maleClips = male
+            femaleClips = female
+            loaded = true
+        }
+    }
 
     fun getClip(isFemale: Boolean, name: String): AnimClip? {
         val map = if (isFemale) femaleClips else maleClips

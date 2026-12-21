@@ -61,19 +61,36 @@ class PrefStorage(private val context: Context) {
             } ?: ProfileState()
 
             val st = root.optJSONObject("st")?.let {
+                val layoutMap = HashMap<String, HudSlotPos>()
+                val hlObj = it.optJSONObject("hudLayout")
+                if (hlObj != null) {
+                    val keys = hlObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val arr = hlObj.optJSONArray(k)
+                        if (arr != null && arr.length() >= 2) {
+                            val dx = arr.optDouble(0, 0.0).toFloat().coerceIn(-0.95f, 0.95f)
+                            val dy = arr.optDouble(1, 0.0).toFloat().coerceIn(-0.95f, 0.95f)
+                            layoutMap[k] = HudSlotPos(dx, dy)
+                        }
+                    }
+                }
                 SettingsState(
                     quality = it.optInt("q", 1).coerceIn(0, 2),
                     shadows = it.optBoolean("sh", true),
                     drawDist = it.optInt("d", 1).coerceIn(0, 2),
                     volume = it.optDouble("vol", 0.8).toFloat().coerceIn(0f, 1f),
                     soundOn = it.optBoolean("soundOn", true),
-                    sens = it.optDouble("sens", 1.0).toFloat().coerceIn(0.4f, 2.0f),
+                    sens = it.optDouble("sens", 1.0).toFloat().coerceIn(0.2f, 2.5f),
+                    aimSens = it.optDouble("aimSens", 0.55).toFloat().coerceIn(0.15f, 1.5f),
                     fov = it.optDouble("fov", 75.0).toFloat().coerceIn(60f, 100f),
                     btnScale = it.optDouble("bs", 1.0).toFloat().coerceIn(0.7f, 1.3f),
                     btnOpacity = it.optDouble("bo", 1.0).toFloat().coerceIn(0.3f, 1.0f),
                     aimAssist = it.optBoolean("aa", true),
                     autoDrs = it.optBoolean("drs", true),
-                    hideTutorial = it.optBoolean("ht", false)
+                    hideTutorial = it.optBoolean("ht", false),
+                    leftFireEnabled = it.optBoolean("lfire", true),
+                    hudLayout = layoutMap
                 )
             } ?: SettingsState()
 
@@ -161,9 +178,19 @@ class PrefStorage(private val context: Context) {
             root.put("st", JSONObject().apply {
                 put("q", st.quality); put("sh", st.shadows); put("d", st.drawDist)
                 put("vol", st.volume.toDouble()); put("soundOn", st.soundOn)
-                put("sens", st.sens.toDouble()); put("fov", st.fov.toDouble())
+                put("sens", st.sens.toDouble()); put("aimSens", st.aimSens.toDouble())
+                put("fov", st.fov.toDouble())
                 put("bs", st.btnScale.toDouble()); put("bo", st.btnOpacity.toDouble())
                 put("aa", st.aimAssist); put("drs", st.autoDrs); put("ht", st.hideTutorial)
+                put("lfire", st.leftFireEnabled)
+                put("hudLayout", JSONObject().apply {
+                    st.hudLayout.forEach { (k, v) ->
+                        put(k, JSONArray().apply {
+                            put(v.dx.toDouble())
+                            put(v.dy.toDouble())
+                        })
+                    }
+                })
             })
             root.put("cfg", JSONObject().apply {
                 put("col", cfg.color); put("hc", cfg.hatColor); put("w0", cfg.startWeapon)
